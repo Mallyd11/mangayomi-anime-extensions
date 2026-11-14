@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "AniPM": {
+            "name": "AniPM",
+            "version": "0.1.7",
+            "langs": "en",
+            "lastUpd": 1794685438.366592
+        },
         "AnimeHeaven": {
             "name": "AnimeHeaven",
             "version": "0.0.14",
@@ -83,12 +89,6 @@
         "Playback Diagnostic": {
             "name": "Playback Diagnostic",
             "version": "0.0.4",
-            "langs": "en",
-            "lastUpd": 1793544400.352881
-        },
-        "AniPM": {
-            "name": "AniPM",
-            "version": "0.1.6",
             "langs": "en",
             "lastUpd": 1793544400.352881
         },

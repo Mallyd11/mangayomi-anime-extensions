@@ -7,7 +7,7 @@ const mangayomiSources = [
     "iconUrl": "https://ani.pm/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.1.6",
+    "version": "0.1.7",
     "pkgPath": "anime/src/en/anipm.js",
     "isManga": false,
     "isNsfw": false,
@@ -102,13 +102,13 @@ class DefaultExtension extends MProvider {
     var seen = {};
     for (var i = 0; i < (items || []).length; i++) {
       var it = items[i];
-      var route = it.routeId || (it.slug && it.id ? it.slug + "-" + it.id : "");
-      if (!route || seen[route]) continue;
-      seen[route] = true;
+      var link = this.stableLink(it);
+      if (!link || seen[link]) continue;
+      seen[link] = true;
       list.push({
-        name: it.title || it.native || route,
+        name: it.title || it.native || link,
         imageUrl: this.abs(it.poster),
-        link: route,
+        link: link,
       });
     }
     return list;
@@ -175,6 +175,26 @@ class DefaultExtension extends MProvider {
     return 5;
   }
 
+  // Saved links must never expire. ani.pm can hand out routeIds as title codes
+  // ("<32 hex>~<64 hex>") that its own front end treats as valid for only 12
+  // hours, so a show saved under one 404s on the next refresh. Links are built
+  // from the numeric id instead: "anime/<id>" (settlar) or "ani/<id>" (AniList).
+  stableLink(it) {
+    var id = parseInt(it.id, 10);
+    if (it.source === "anilist") {
+      var al = parseInt(it.anilistId, 10);
+      if (al > 0) id = al;
+      else if (id >= 1000000) id -= 1000000;
+    }
+    if (id > 0) return (it.source === "anilist" ? "ani/" : "anime/") + id;
+    var route = it.routeId || (it.slug && it.id ? it.slug + "-" + it.id : "");
+    return this.isTitleCode(route) ? "" : route;
+  }
+
+  isTitleCode(s) {
+    return /^[0-9a-f]{32}~[0-9a-f]{64}$/.test(String(s || "").trim());
+  }
+
   routeOf(url) {
     var s = String(url || "");
     var m = s.match(/\/(?:anime|ani)\/([^/?#]+)/);
@@ -182,8 +202,15 @@ class DefaultExtension extends MProvider {
   }
 
   async getDetail(url) {
+    var stable = String(url || "").match(/^(?:https?:\/\/[^/]+\/)?(ani|anime)\/(\d+)\/?$/);
     var route = this.routeOf(url);
-    var s = await this.api("/anime/series/" + encodeURIComponent(route) + "?routes=e4");
+    if (!stable && this.isTitleCode(route)) {
+      throw new Error("This show was saved with a temporary ani.pm link that has expired. " +
+        "Search for it again in AniPM (or use Migrate) to re-add it with a permanent link.");
+    }
+    var s = stable
+      ? await this.api("/anime/" + (stable[1] === "ani" ? "ani/" : "series/") + stable[2] + "?routes=e4")
+      : await this.api("/anime/series/" + encodeURIComponent(route) + "?routes=e4");
     var id = s.id || s.sid || route;
     // AniList-sourced titles (site URLs under /ani/) play through
     // playback-bootstrap/anilist/{id}; the rest through .../settlar/{id}.
@@ -223,7 +250,8 @@ class DefaultExtension extends MProvider {
       genre: s.genres || [],
       author: (s.studios || []).join(", "),
       status: this.statusCode(s.status),
-      link: this.source.baseUrl + "/anime/" + (s.routeId || route),
+      link: this.source.baseUrl + "/" + (source === "anilist" ? "ani" : "anime") + "/" +
+        (s.routeId && !this.isTitleCode(s.routeId) ? s.routeId : (s.routeId ? id : route)),
       chapters: chapters,
     };
   }

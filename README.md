@@ -22,7 +22,7 @@ This repository contains the available javascript extension catalogues for the M
 | 1Anime | 0.3.1 | ? | Sub+Dub | 2026/11/01 |
 | AllWish | 0.1.3 | Yes | Sub+Dub | 2026/11/01 |
 | AniKoto | 0.4.30 | No | Sub+Dub | 2026/11/01 |
-| AniPM | 0.1.6 | ? | Sub+Dub | 2026/11/01 |
+| AniPM | 0.1.7 | ? | Sub+Dub | 2026/11/14 |
 | AniWave | 0.2.6 | Yes | Sub+Dub | 2026/11/01 |
 | Anichi | 0.1.2 | ? | Sub+Dub | 2026/11/01 |
 | Anidap | 1.10.5 | No | Sub+Dub | 2026/11/01 |
