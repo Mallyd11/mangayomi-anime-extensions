@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "Anikage": {
+            "name": "Anikage",
+            "version": "0.1.0",
+            "langs": "en",
+            "lastUpd": 1795439049.526853
+        },
         "AniPM": {
             "name": "AniPM",
             "version": "0.1.7",
