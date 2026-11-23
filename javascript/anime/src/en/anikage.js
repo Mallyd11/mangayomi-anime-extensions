@@ -7,7 +7,7 @@ const mangayomiSources = [
     "iconUrl": "https://anikage.cc/apple-touch-icon.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.1.0",
+    "version": "0.1.1",
     "pkgPath": "anime/src/en/anikage.js",
     "isManga": false,
     "isNsfw": false,
@@ -25,7 +25,7 @@ const mangayomiSources = [
 
 // anikage.cc is a SvelteKit app over an open JSON API at /api/media/anime/*, keyed by
 // a 10-character slug (the same slug as the site's /anime/info/{slug} pages):
-//   /browse?search=&sort=&genres=&format=&status=&page=&limit=  → {data, hasNext}
+//   /browse?q=&sort=&genres=&format=&status=&page=&limit=  → {data, hasNext}
 //   /{slug}                                                      → {anime:{…}}
 //   /{slug}/episodes                                             → [{number,title,airDate,image}]
 //   /{slug}/episodes/{n}/servers                                 → server list (koto, rai, …)
@@ -145,7 +145,7 @@ class DefaultExtension extends MProvider {
     };
     var params = [];
     var q = (query || "").trim();
-    if (q) params.push("search=" + encodeURIComponent(q));
+    if (q) params.push("q=" + encodeURIComponent(q));
     var sort = pick(0) || (q ? "" : "popularity");
     if (sort) params.push("sort=" + sort);
     if (pick(1)) params.push("format=" + pick(1));
