@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "ReAnime": {
+            "name": "ReAnime",
+            "version": "0.5.5",
+            "langs": "en",
+            "lastUpd": 1795820115.202123
+        },
         "Anikage": {
             "name": "Anikage",
             "version": "0.1.1",
@@ -47,12 +53,6 @@
         "AniKoto": {
             "name": "AniKoto",
             "version": "0.4.30",
-            "langs": "en",
-            "lastUpd": 1793544400.352881
-        },
-        "ReAnime": {
-            "name": "ReAnime",
-            "version": "0.5.4",
             "langs": "en",
             "lastUpd": 1793544400.352881
         },

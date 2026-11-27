@@ -14,7 +14,7 @@ const mangayomiSources = [
     "sourceCodeUrl":
       "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/reanime.js",
     "apiUrl": "https://reanime.cz",
-    "version": "0.5.4",
+    "version": "0.5.5",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -436,12 +436,29 @@ const EMBED_HOST = "https://flixcloud.cc";
 // ("mbedtls_ssl_handshake returned -0x3e80"), which is the TLS library in the
 // iOS player — every segment then fails to open and the app jumps to the next
 // episode.  rundowncdn works everywhere tested (desktop and the iOS-equivalent
-// mpv/mbedtls stack), so every segment is pinned to one fixed rundowncdn vault
-// regardless of which mirror the playlist itself names.  This is an
-// implementation detail, not something worth exposing as a "server" — it was
-// briefly a picker of its own (v0.4.0) and just confused viewers who don't
-// recognise CDN vault names as playback quality.
+// mpv/mbedtls stack), so a segment is always requested from rundowncdn.
+//
+// Which *vault* holds a video is NOT interchangeable, though: a given video
+// exists on only some vaults, and any other one answers 404 for every segment
+// (Fool Night lives on vault-98/99 but 404s on vault-90 and vault-93; One Piece
+// is on 90 and 93).  Pinning one fixed vault (v0.3.2-v0.5.4) therefore broke
+// every video that vault does not hold: all segments 404, the timeline races to
+// the end and the app skips through the whole season.  So the vault the
+// playlist names is kept; only an atomic4cdn (or other) host is swapped to the
+// rundowncdn mirror of the same vault number.  This is an implementation
+// detail, not something worth exposing as a "server" — it was briefly a picker
+// of its own (v0.4.0) and just confused viewers who don't recognise CDN vault
+// names as playback quality.
+// Fallback only, for a playlist host that doesn't name a vault number.
 const SEGMENT_HOST = "vault-93.rundowncdn.top";
+
+// The rundowncdn host to fetch a segment from, given the host the playlist
+// named: rundowncdn stays as is, anything else keeps its vault number.
+function segmentHost(host) {
+  if (/\.rundowncdn\.top$/i.test(host)) return host;
+  const m = /^(vault-\d+)\./i.exec(host);
+  return m ? m[1] + ".rundowncdn.top" : SEGMENT_HOST;
+}
 
 // The CDN wraps a segment requested with a fake image extension: a fake header
 // (8 bytes for .png) and the MPEG-TS XORed with this fixed 16-byte key.
@@ -1123,7 +1140,7 @@ class DefaultExtension extends MProvider {
     path = path.slice(0, slash + 1) + (dot > 0 ? file.slice(0, dot) : file) + ".ts";
 
     let out = path + query;
-    return out.replace(/^(https?:\/\/)[^/]+/i, "$1" + SEGMENT_HOST);
+    return out.replace(/^(https?:\/\/)([^/]+)/i, (_, scheme, host) => scheme + segmentHost(host));
   }
 
   // The segments of a media playlist as {url, dur}, in order.
