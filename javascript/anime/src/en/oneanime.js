@@ -8,7 +8,7 @@ const mangayomiSources = [
     "iconUrl": "https://www.google.com/s2/favicons?sz=256&domain=https://1anime.app",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.3.1",
+    "version": "0.3.2",
     "pkgPath": "anime/src/en/oneanime.js",
     "isManga": false,
     "isNsfw": false,
@@ -413,11 +413,19 @@ function wasmModule(bytes) {
     utf8: utf8, utf8Decode: utf8Decode, b64ToBytes: b64ToBytes, wasmModule: wasmModule };
 })();
 
-// English audio for the Dub entry (see englishAudioEdl). The mirror is fixed because the
-// playlist's own host is often one that iOS's TLS stack cannot reach; the key unwraps the
-// fake image header the CDN puts on segments requested with an image extension.
+// English audio for the Dub entry (see englishAudioEdl). A segment the playlist puts on a
+// host that iOS's TLS stack cannot reach (atomic4cdn) is moved to this rundowncdn mirror; one
+// already on rundowncdn stays where it is, because this vault does not hold every video.
 var OA_SEGMENT_HOST = "vault-93.rundowncdn.top";
-var OA_WRAP_KEY = [0x9d, 0x2a, 0xf1, 0x47, 0xb3, 0x8e, 0x5c, 0x70, 0xa6, 0x19, 0xe4, 0x3b, 0xd8, 0x62, 0x0f, 0xc5];
+// First audio timestamp assumed for every episode: what ffmpeg gives almost all of them (a
+// few, such as One Piece, differ by under half a second).
+var OA_AUDIO_PTS = 1.4;
+// The first provider asked for an episode's embed. Zen's older (v=1) player still hands out a
+// token-carrying playlist URL; ZenV2's newer one does not. Kept for the session so a working
+// one is not retried second.
+var OA_GOOD_PROVIDER = "Zen";
+// ZenV2 and Zen are the same flixcloud video on two first-hop mirrors; the token opens both.
+var OA_SERVER_HOSTS = { "ZenV2": "fetch8", "Zen": "fetch9" };
 // ~2.8 hours of 4 s segments. A movie of 2 h is ~1800 parts (~230 KB of URL); beyond this
 // the plain file is used rather than hand the player an unreasonably large URL.
 var OA_MAX_AUDIO_SEGMENTS = 2500;
@@ -912,61 +920,6 @@ class DefaultExtension extends MProvider {
     return info;
   }
 
-  // The presentation timestamp (seconds) of the first audio packet in a rendition's first
-  // segment, or null when it cannot be read. It is NOT a constant: most episodes start at
-  // 1.4 s (ffmpeg's MPEG-TS default) but One Piece E1 starts at 0.965, and using 1.4 there
-  // put the English audio 440 ms off the picture (measured by cross-correlating the
-  // rendered audio against the MKV's own English track; with the true value the offset is
-  // 0 ms, deep into the episode too). The MKV's tracks all start at 0, so the first
-  // sample of the rendition belongs at time 0.
-  //
-  // The extension only sees response bodies as text, so the segment is requested in its
-  // listed form (".png" / ".webp", served as image/* with no charset, which arrives one
-  // character per byte). The CDN disguises those: an 8-byte PNG signature (or a 12-byte
-  // RIFF/WEBP header) followed by the MPEG-TS XORed with a fixed 16-byte key. A PES header
-  // carries the PTS in five bytes (33 bits, 90 kHz); the first sits within the first
-  // kilobyte. Everything is sanity-checked, so a client that decodes differently yields null.
-  async firstPts(segUrl, headers) {
-    try {
-      var h = {};
-      for (var k in headers) h[k] = headers[k];
-      h["Range"] = "bytes=0-1023";
-      var res = await this.client.get(segUrl, h);
-      var s = res.body || "";
-      if ((res.statusCode !== 206 && res.statusCode !== 200) || s.length < 1024) {
-        this._ptsWhy = "HTTP " + res.statusCode + ", " + s.length + " chars";
-        return null;
-      }
-      var raw = [];
-      for (var i = 0; i < 1024; i++) {
-        var c = s.charCodeAt(i);
-        if (c > 255) { this._ptsWhy = "char " + c + " at " + i; return null; }
-        raw.push(c);
-      }
-      var skip = 0;
-      if (raw[0] === 0x89 && raw[1] === 0x50 && raw[2] === 0x4e && raw[3] === 0x47) skip = 8;
-      else if (raw[0] === 0x52 && raw[1] === 0x49 && raw[2] === 0x46 && raw[3] === 0x46) skip = 12;
-      if (!skip) { this._ptsWhy = "head " + raw.slice(0, 4).join(","); return null; }
-      var n = 1024 - skip, ts = [];
-      for (var j = 0; j < n; j++) ts.push(raw[j + skip] ^ OA_WRAP_KEY[j & 15]);
-      if (ts[0] !== 0x47 || ts[188] !== 0x47) { this._ptsWhy = "not TS"; return null; }
-      for (var p = 0; p + 188 <= n; p += 188) {
-        if (ts[p] !== 0x47) return null;
-        var afc = (ts[p + 3] >> 4) & 3;
-        if (!(ts[p + 1] & 0x40) || afc === 0 || afc === 2) continue; // no payload start here
-        var o = p + 4 + (afc === 3 ? ts[p + 4] + 1 : 0);
-        if (o + 14 > n) continue;
-        if (ts[o] !== 0 || ts[o + 1] !== 0 || ts[o + 2] !== 1) continue; // not a PES header
-        if ((ts[o + 7] >> 6) < 2) continue; // carries no PTS
-        var pts = ((ts[o + 9] >> 1) & 7) * 1073741824 + ts[o + 10] * 4194304 +
-          (ts[o + 11] >> 1) * 32768 + ts[o + 12] * 128 + (ts[o + 13] >> 1);
-        var sec = pts / 90000;
-        return sec >= 0 && sec < 60 ? sec : null;
-      }
-    } catch (e) {}
-    return null;
-  }
-
   // The English audio as the body of an mpv EDL (without the "edl://" prefix and without
   // the video): one lazily-opened part per segment, each carrying its own start= because
   // mpv cannot learn where an unopened segment starts (without it every segment after the
@@ -997,27 +950,31 @@ class DefaultExtension extends MProvider {
       }
       if (!segs.length || segs.length > OA_MAX_AUDIO_SEGMENTS) return this.why(segs.length + " audio segments");
 
-      var pts0 = await this.firstPts(segs[0].url, headers);
-      // Unreadable in some environments (the app's client): 1.4 s is what ffmpeg gives
-      // almost every episode (only a few such as One Piece differ, by under half a second),
-      // which beats losing the English audio altogether.
-      if (pts0 === null) pts0 = 1.4;
-
-      var urls = [];
+      // Timestamps: reading the first one cost a request and always failed inside the app's
+      // client anyway, so every episode starts at the usual 1.4 s (see OA_AUDIO_PTS).
+      var urls = [], pinned = -1;
       for (var s = 0; s < segs.length; s++) {
-        urls.push(segs[s].url.split("?")[0].replace(/\.[A-Za-z0-9]+$/, ".ts")
-          .replace(/^(https?:\/\/)[^\/]+/i, "$1" + OA_SEGMENT_HOST));
+        var u0 = segs[s].url.split("?")[0].replace(/\.[A-Za-z0-9]+$/, ".ts");
+        if (/^https?:\/\/[^\/]*\.rundowncdn\.top\//i.test(u0)) {
+          urls.push(u0);
+        } else {
+          urls.push(u0.replace(/^(https?:\/\/)[^\/]+/i, "$1" + OA_SEGMENT_HOST));
+          if (pinned < 0) pinned = s;
+        }
       }
-      var probe = {};
-      for (var k in headers) probe[k] = headers[k];
-      probe["Range"] = "bytes=0-187";
-      var check = null;
-      try {
-        check = await this.client.get(urls[0], probe);
-      } catch (e) {} // unverifiable from here; the player has its own network stack
-      if (check && check.statusCode !== 200 && check.statusCode !== 206) return this.why("audio mirror HTTP " + check.statusCode);
+      // Only a segment moved to the pinned vault needs checking that it holds this video.
+      if (pinned >= 0) {
+        var probe = {};
+        for (var k in headers) probe[k] = headers[k];
+        probe["Range"] = "bytes=0-187";
+        var check = null;
+        try {
+          check = await this.client.get(urls[pinned], probe);
+        } catch (e) {} // unverifiable from here; the player has its own network stack
+        if (check && check.statusCode !== 200 && check.statusCode !== 206) return this.why("audio mirror HTTP " + check.statusCode);
+      }
 
-      var at = pts0;
+      var at = OA_AUDIO_PTS;
       var parts = ["!delay_open,media_type=audio,codec=aac", "!track_meta,lang=eng,title=English"];
       for (var u = 0; u < urls.length; u++) {
         parts.push("%" + urls[u].length + "%" + urls[u] + ",start=" + at.toFixed(4) + ",length=" + segs[u].dur);
@@ -1070,7 +1027,8 @@ class DefaultExtension extends MProvider {
   rankSubtitle(label) {
     label = String(label || "").toLowerCase();
     // Fansub groups abbreviate "Signs & Songs" many ways ("S&S", "SS", "Signs/Songs"...).
-    if (/\bs\s*(&|\+|and)\s*s\b|sign|song|episode name|title.?card/.test(label)) return 0;
+    // "Forced" tracks translate only on-screen text and foreign speech, never the dialogue.
+    if (/\bs\s*(&|\+|and)\s*s\b|sign|song|forced|episode name|title.?card/.test(label)) return 0;
     if (/dubtitle|\bcc\b|closed.?caption/.test(label)) return 1;
     if (/\bfull\b|\bdialog(ue)?\b/.test(label)) return 3;
     return 2;
@@ -1082,8 +1040,10 @@ class DefaultExtension extends MProvider {
       var s = subs[i];
       var lang = String(s.lang || "").toLowerCase();
       if (!s.url || (lang !== "eng" && lang !== "en" && lang.indexOf("english") < 0)) continue;
-      var rank = this.rankSubtitle(s.label);
-      if (rank > bestRank) { bestRank = rank; best = s; }
+      // An .ass keeps its styling; an OCR'd .srt or a bitmap .sup only wins when nothing else does.
+      var base = this.rankSubtitle(s.label);
+      var rank = base * 10 + (/\.ass(\?|$)/i.test(s.url) ? 2 : /\.srt(\?|$)/i.test(s.url) ? 1 : 0);
+      if (base > 0 && rank > bestRank) { bestRank = rank; best = s; }
     }
     return best;
   }
@@ -1095,13 +1055,16 @@ class DefaultExtension extends MProvider {
   // through Video.subtitles, so when the API does not list one nothing is forced and the
   // file's own default flag decides.
   signsSongsSubtitle(subs) {
+    var best = null, bestFmt = -1;
     for (var i = 0; i < (subs || []).length; i++) {
       var s = subs[i];
       var lang = String(s.lang || "").toLowerCase();
       if (!s.url || (lang !== "eng" && lang !== "en" && lang.indexOf("english") < 0)) continue;
-      if (/\bs\s*(&|\+|and)\s*s\b|sign|song/.test(String(s.label || "").toLowerCase())) return s;
+      if (!/\bs\s*(&|\+|and)\s*s\b|sign|song|forced/.test(String(s.label || "").toLowerCase())) continue;
+      var fmt = /\.ass(\?|$)/i.test(s.url) ? 2 : /\.srt(\?|$)/i.test(s.url) ? 1 : 0;
+      if (fmt > bestFmt) { bestFmt = fmt; best = s; }
     }
-    return null;
+    return best;
   }
 
   // Does a leading chunk of an .ass file look like a signs-and-songs track? Its first events
@@ -1199,46 +1162,60 @@ class DefaultExtension extends MProvider {
     return pick ? [{ file: pick.url, label: pick.label || "English" }] : [];
   }
 
-  // Everything one server contributes, before it is turned into picker entries. One fetch
-  // covers every kind (["Sub"], ["Dub"], or both, already ordered), since they are the same
-  // file - fetching the API a second time for the other audio label would return
-  // byte-identical bytes. The requested subOrDub value only has to be one the episode
-  // actually has; which one is irrelevant to the result.
-  async serverBase(anilistId, episode, server, kinds) {
-    try {
-      var data = await this.flixEmbed(anilistId, episode, server);
-      var dl = data.dl;
-
-      // The CDN wants just a Referer. No User-Agent: it does not check it, and mpv splits its
-      // header list on commas, which a browser UA ("KHTML, like Gecko") would break.
-      var headers = { "Referer": "https://flixcloud.cc/" };
-
-      // The tokenised link is good for 6 hours and the CDN re-signs it on every request, so
-      // it is what plays and what a queued or retried download uses. It is dead 15 minutes
-      // after this direct file link is issued (404, mid-file ranges included) - reopen the
-      // episode if a very long session outlives that.
-      var results = await Promise.all([
-        this.resolveDirectUrl(dl, headers),
-        this.masterInfo(data.master, headers, data.pk),
-      ]);
-      var info = results[1] || { res: "", audio: null };
-
-      return {
-        base: {
-          server: server,
-          dl: dl,
-          direct: results[0],
-          res: info.res,
-          audio: info.audio,
-          headers: headers,
-          pk: data.pk,
-          rawSubs: data.subtitles || [],
-          subs: [],
-        },
-      };
-    } catch (e) {
-      return { error: server + ": " + (e && e.message ? e.message : String(e)) };
+  // One episode, resolved once. ZenV2 and Zen are two first-hop mirrors of the same flixcloud
+  // video and one token opens the download on both, so a single embed supplies every
+  // server's entries - half the requests and half the (slow, pure-JS) decryption of asking
+  // each server separately. Zen's older player is asked first (see OA_GOOD_PROVIDER); the
+  // other one only if it fails.
+  async sharedStream(anilistId, episode) {
+    var order = OA_GOOD_PROVIDER === "ZenV2" ? ["ZenV2", "Zen"] : ["Zen", "ZenV2"];
+    var errors = [];
+    for (var i = 0; i < order.length; i++) {
+      try {
+        var data = await this.flixEmbed(anilistId, episode, order[i]);
+        OA_GOOD_PROVIDER = order[i];
+        return { data: data, errors: errors };
+      } catch (e) {
+        errors.push(order[i] + ": " + (e && e.message ? e.message : String(e)));
+      }
     }
+    return { data: null, errors: errors };
+  }
+
+  mirrorUrl(dl, server) {
+    var host = OA_SERVER_HOSTS[server];
+    return host ? dl.replace(/^(https?:\/\/)fetch\d+\./, "$1" + host + ".") : dl;
+  }
+
+  // The picker bases for the ticked servers, all from one resolved embed.
+  async serverBases(data, servers) {
+    // The CDN wants just a Referer. No User-Agent: it does not check it, and mpv splits its
+    // header list on commas, which a browser UA ("KHTML, like Gecko") would break.
+    var headers = { "Referer": "https://flixcloud.cc/" };
+    var self = this;
+
+    // The tokenised link is good for 6 hours and the CDN re-signs it on every request, so
+    // it is what plays and what a queued or retried download uses. It is dead 15 minutes
+    // after this direct file link is issued (404, mid-file ranges included) - reopen the
+    // episode if a very long session outlives that.
+    var jobs = servers.map(function (s) { return self.resolveDirectUrl(self.mirrorUrl(data.dl, s), headers); });
+    jobs.push(this.masterInfo(data.master, headers, data.pk));
+    var results = await Promise.all(jobs);
+    var info = results[servers.length] || { res: "", audio: null };
+
+    return servers.map(function (s, i) {
+      return {
+        server: s,
+        dl: self.mirrorUrl(data.dl, s),
+        direct: results[i],
+        res: info.res,
+        audio: info.audio,
+        headers: headers,
+        pk: data.pk,
+        rawSubs: data.subtitles || [],
+        subs: [],
+      };
+    });
   }
 
   // Turns one server's base into picker entries.
@@ -1316,59 +1293,40 @@ class DefaultExtension extends MProvider {
       parts[3] || (hasSub && hasDub && this.splitEpisodes() ? "s" : ""));
     if (!kinds.length) return [];
 
-    // Ticked servers first; the others only as a rescue lane. An episode that refuses to
-    // play is worse than one that plays on a server the viewer did not tick.
     var enabled = this.enabledServers();
-    var rescue = this.KNOWN_SERVERS.filter(function (s) { return enabled.indexOf(s) < 0; });
-    var tiers = rescue.length ? [enabled, rescue] : [enabled];
 
-    var self = this;
-    var errors = [];
-
-    for (var t = 0; t < tiers.length; t++) {
-      var servers = tiers[t];
-      // Every server in the tier is asked at once (the site's own player makes two calls per
-      // episode as well), so each one contributing a Sub and/or Dub entry costs no extra
-      // requests - the picker ends up showing every combination the tier can offer, not just
-      // whichever server happened to answer first.
-      var results = await Promise.all(servers.map(function (server) {
-        return self.serverBase(anilistId, episode, server, kinds);
-      }));
-      var bases = [];
-      for (var r = 0; r < results.length; r++) {
-        if (results[r].base) bases.push(results[r].base);
-        else if (errors.indexOf(results[r].error) < 0) errors.push(results[r].error);
-      }
-      if (!bases.length) continue;
-
-      // Same subtitles on every server (same video id), decided once; the default follows
-      // which kind leads the list (see splitEpisodes).
-      var subs = await this.defaultSubtitles(bases[0].rawSubs, kinds[0], bases[0].headers);
-      for (var q = 0; q < bases.length; q++) bases[q].subs = subs;
-
-      // The English audio is the same on every server (same video id, only the first hop
-      // differs), so it is built once and shared: one playlist fetch, one timestamp read.
-      var audioBody = null;
-      this._why = "";
-      this._ptsWhy = "";
-      if (kinds.indexOf("Dub") >= 0) {
-        if (!this.dubAudioEnabled()) {
-          this._why = "English audio is off";
-        } else {
-          for (var b = 0; b < bases.length && !audioBody; b++) {
-            if (bases[b].audio) audioBody = await this.englishAudioEdl(bases[b].audio, bases[b].headers, bases[b].pk);
-          }
-          if (!audioBody && !this._why) this._why = "no English audio listed";
-        }
-      }
-
-      var videos = [];
-      for (var e = 0; e < bases.length; e++) videos = videos.concat(this.entriesFor(bases[e], kinds, audioBody));
-      return videos;
+    var shared = await this.sharedStream(anilistId, episode);
+    if (!shared.data) {
+      // Throw rather than return []: the player then shows the reason with a Retry button
+      // instead of a bare "video list is empty".
+      throw new Error("1Anime has no playable stream for this episode (" + shared.errors.join("; ") + ")");
     }
-    // Throw rather than return []: the player then shows the reason with a Retry button
-    // instead of a bare "video list is empty".
-    throw new Error("1Anime has no playable stream for this episode (" + errors.join("; ") + ")");
+
+    var bases = await this.serverBases(shared.data, enabled);
+
+    // Same subtitles on every server (same video id), decided once; the default follows
+    // which kind leads the list (see splitEpisodes).
+    var subs = await this.defaultSubtitles(bases[0].rawSubs, kinds[0], bases[0].headers);
+    for (var q = 0; q < bases.length; q++) bases[q].subs = subs;
+
+    // The English audio is the same on every server (same video id, only the first hop
+    // differs), so it is built once and shared: one playlist fetch.
+    var audioBody = null;
+    this._why = "";
+    if (kinds.indexOf("Dub") >= 0) {
+      if (!this.dubAudioEnabled()) {
+        this._why = "English audio is off";
+      } else {
+        for (var b = 0; b < bases.length && !audioBody; b++) {
+          if (bases[b].audio) audioBody = await this.englishAudioEdl(bases[b].audio, bases[b].headers, bases[b].pk);
+        }
+        if (!audioBody && !this._why) this._why = "no English audio listed";
+      }
+    }
+
+    var videos = [];
+    for (var e = 0; e < bases.length; e++) videos = videos.concat(this.entriesFor(bases[e], kinds, audioBody));
+    return videos;
   }
 
   // ── Filters & preferences ─────────────────────────────────────────────────

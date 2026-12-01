@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "1Anime": {
+            "name": "1Anime",
+            "version": "0.3.2",
+            "langs": "en",
+            "lastUpd": 1796144143.136494
+        },
         "NomorFlix": {
             "name": "NomorFlix",
             "version": "0.1.0",
@@ -119,12 +125,6 @@
         "AniWave": {
             "name": "AniWave",
             "version": "0.2.6",
-            "langs": "en",
-            "lastUpd": 1793544400.352881
-        },
-        "1Anime": {
-            "name": "1Anime",
-            "version": "0.3.1",
             "langs": "en",
             "lastUpd": 1793544400.352881
         },
