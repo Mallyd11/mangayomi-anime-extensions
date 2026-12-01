@@ -394,5 +394,27 @@
         "additionalParams": "",
         "sourceCodeLanguage": 1,
         "notes": ""
+    },
+    {
+        "name": "NomorFlix",
+        "id": 2063485917,
+        "baseUrl": "https://nomorflix.pro",
+        "lang": "en",
+        "typeSource": "single",
+        "iconUrl": "https://nomorflix.pro/favicon-180.png",
+        "dateFormat": "",
+        "dateFormatLocale": "",
+        "isNsfw": false,
+        "hasCloudflare": false,
+        "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/nomorflix.js",
+        "apiUrl": "",
+        "version": "0.1.0",
+        "isManga": false,
+        "itemType": 1,
+        "isFullData": false,
+        "appMinVerReq": "0.5.0",
+        "additionalParams": "",
+        "sourceCodeLanguage": 1,
+        "notes": ""
     }
 ]

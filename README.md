@@ -34,6 +34,7 @@ This repository contains the available javascript extension catalogues for the M
 | JustAnime | 0.2.10 | Yes | Sub+Dub | 2026/11/01 |
 | Miruro | 6.1.15 | Yes | Sub+Dub | 2026/11/01 |
 | MyroniX | 0.2.7 | Yes | Sub+Dub | 2026/11/01 |
+| NomorFlix | 0.1.0 | No | Sub+Dub | 2026/12/01 |
 | Playback Diagnostic | 0.0.4 | No | N/a | 2026/11/01 |
 | ReAnime | 0.5.5 | No | Sub+Dub | 2026/11/27 |
 | Senshi | 0.6.2 | ? | Sub+Dub | 2026/11/01 |

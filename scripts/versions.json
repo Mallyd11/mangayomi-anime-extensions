@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "NomorFlix": {
+            "name": "NomorFlix",
+            "version": "0.1.0",
+            "langs": "en",
+            "lastUpd": 1796142060.896268
+        },
         "ReAnime": {
             "name": "ReAnime",
             "version": "0.5.5",
