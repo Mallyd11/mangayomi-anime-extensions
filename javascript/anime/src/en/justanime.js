@@ -8,7 +8,7 @@ const mangayomiSources = [
     "iconUrl": "https://www.google.com/s2/favicons?sz=256&domain=https://justanime.to",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.2.10",
+    "version": "0.2.11",
     "pkgPath": "anime/src/en/justanime.js",
     "isManga": false,
     "isNsfw": false,
@@ -99,6 +99,7 @@ class DefaultExtension extends MProvider {
 
   // /search with no keyword returns ~5000 anime paginated by popularity (24/page)
   async getPopular(page) {
+    page = Math.max(1, parseInt(page, 10) || 1);
     try {
       var data = await this.apiGet("/search?page=" + page);
       var items = data.results || [];
@@ -111,6 +112,7 @@ class DefaultExtension extends MProvider {
 
   // /home latestEpisode is the only source for recently-updated anime; no paginated endpoint exists
   async getLatestUpdates(page) {
+    page = Math.max(1, parseInt(page, 10) || 1);
     if (page > 1) return { list: [], hasNextPage: false };
     try {
       var data = await this.apiGet("/home");
@@ -122,6 +124,9 @@ class DefaultExtension extends MProvider {
   }
 
   async search(query, page, filters) {
+    // AnymeX may start paging at 0; the API rejects page < 1
+    page = Math.max(1, parseInt(page, 10) || 1);
+    query = query || "";
     var encoded = encodeURIComponent(query.replace(/[?!]/g, "").trim());
     var items = [];
     var hasNextPage = false;

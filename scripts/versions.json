@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "JustAnime": {
+            "name": "JustAnime",
+            "version": "0.2.11",
+            "langs": "en",
+            "lastUpd": 1796250502.320834
+        },
         "HentaiMama": {
             "name": "HentaiMama",
             "version": "0.1.0",
@@ -89,12 +95,6 @@
         "MyroniX": {
             "name": "MyroniX",
             "version": "0.2.7",
-            "langs": "en",
-            "lastUpd": 1793544400.352881
-        },
-        "JustAnime": {
-            "name": "JustAnime",
-            "version": "0.2.10",
             "langs": "en",
             "lastUpd": 1793544400.352881
         },
