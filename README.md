@@ -1,4 +1,4 @@
-# Mangayomi Mally Extensions
+# Mally's extensions for Mangayomi and Anymex
 
 This repository contains the available javascript extension catalogues for the Mangayomi app.
 
