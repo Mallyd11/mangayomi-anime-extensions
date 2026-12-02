@@ -30,6 +30,7 @@ This repository contains the available javascript extension catalogues for the M
 | AnimeHeaven | 0.0.14 | Yes | Sub Only | 2026/11/01 |
 | AnimeKai | 0.1.2 | ? | Sub+Dub | 2026/11/01 |
 | AnimeParadise | 0.3.6 | No | Sub Only | 2026/11/01 |
+| HentaiMama | 0.1.0 | Yes | Sub Only | 2026/12/02 |
 | HiAnime | 0.7.3 | Yes | Sub+Dub | 2026/11/01 |
 | JustAnime | 0.2.10 | Yes | Sub+Dub | 2026/11/01 |
 | Miruro | 6.1.15 | Yes | Sub+Dub | 2026/11/01 |

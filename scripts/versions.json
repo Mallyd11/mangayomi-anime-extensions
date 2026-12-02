@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "HentaiMama": {
+            "name": "HentaiMama",
+            "version": "0.1.0",
+            "langs": "en",
+            "lastUpd": 1796249231.918431
+        },
         "AllWish": {
             "name": "AllWish",
             "version": "0.2.0",
