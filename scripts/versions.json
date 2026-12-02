@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "AllWish": {
+            "name": "AllWish",
+            "version": "0.2.0",
+            "langs": "en",
+            "lastUpd": 1796242451.791996
+        },
         "1Anime": {
             "name": "1Anime",
             "version": "0.3.2",
@@ -77,12 +83,6 @@
         "MyroniX": {
             "name": "MyroniX",
             "version": "0.2.7",
-            "langs": "en",
-            "lastUpd": 1793544400.352881
-        },
-        "AllWish": {
-            "name": "AllWish",
-            "version": "0.1.3",
             "langs": "en",
             "lastUpd": 1793544400.352881
         },
