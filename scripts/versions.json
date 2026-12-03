@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "Hanime": {
+            "name": "Hanime",
+            "version": "0.1.0",
+            "langs": "en",
+            "lastUpd": 1796302207.631455
+        },
         "JustAnime": {
             "name": "JustAnime",
             "version": "0.2.11",
