@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.2.0",
+    "version": "6.2.1",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -213,7 +213,13 @@ class DefaultExtension extends MProvider {
     } catch (e) { return []; }
   }
 
-  // ── miruro.to catalog API (opt-in servers: kickassanime, icarus) ───────────
+  // ── miruro.to catalog API (NOT wired up: Cloudflare 403s the app's client) ──
+  //
+  // Kept for reference. As of 2026-12-07 www.miruro.to/api/v1 answers the app's
+  // HTTP client with a Cloudflare "Attention Required" block page, though a real
+  // browser gets 200. It offers kickassanime (13 subtitle languages) and icarus
+  // (11) beside anikoto (= MegaPlay, 3). Re-enable by calling siteStreams() from
+  // getVideoList and adding the two providers to the miruro_servers preference.
   //
   // The site's /api/v1 answers with application/octet-stream: the JSON is gzipped
   // and then XORed with the repeating key "miruro/catalog". The app's Client hands
@@ -446,13 +452,7 @@ class DefaultExtension extends MProvider {
     for (var ki = 0; ki < known.length; ki++) {
       if (enabled.indexOf(known[ki]) >= 0) providers.push(known[ki]);
     }
-    // kickassanime / icarus come from miruro.to's own catalog API, not JustAnime.
-    var siteWanted = [];
-    var siteKnown = ["kickassanime", "icarus"];
-    for (var wi = 0; wi < siteKnown.length; wi++) {
-      if (enabled.indexOf(siteKnown[wi]) >= 0) siteWanted.push(siteKnown[wi]);
-    }
-    if (!providers.length && !siteWanted.length) providers = ["megaplay"];
+    if (!providers.length) providers = ["megaplay"];
 
     for (var pi = 0; pi < providers.length; pi++) {
       var provider = providers[pi];
@@ -526,13 +526,6 @@ class DefaultExtension extends MProvider {
       } catch (e) {}
     }
 
-    if (siteWanted.length) {
-      for (var ai = 0; ai < audioList.length; ai++) {
-        var extra = await this.siteStreams(id, num, audioList[ai], siteWanted, label);
-        for (var xi = 0; xi < extra.length; xi++) streams.push(extra[xi]);
-      }
-    }
-
     return streams;
   }
 
@@ -600,10 +593,10 @@ class DefaultExtension extends MProvider {
         key: "miruro_servers",
         multiSelectListPreference: {
           title: "Servers",
-          summary: "MegaPlay: HLS, usually only 1080p, few subtitle languages. AnimeGG: MP4, adds 360p-1080p alternates but is a separate rip. KickAss / Icarus: from miruro.to itself, with many more subtitle languages (10+).",
+          summary: "MegaPlay: HLS, usually only 1080p. AnimeGG: MP4, adds 360p-1080p alternates but is a separate rip.",
           values:      ["megaplay"],
-          entries:     ["MegaPlay (HLS)", "AnimeGG (MP4, extra qualities)", "KickAss (HLS, many subtitle languages)", "Icarus (HLS, many subtitle languages)"],
-          entryValues: ["megaplay", "animegg", "kickassanime", "icarus"],
+          entries:     ["MegaPlay (HLS)", "AnimeGG (MP4, extra qualities)"],
+          entryValues: ["megaplay", "animegg"],
         },
       },
       {
