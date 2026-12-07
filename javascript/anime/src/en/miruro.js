@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.1.15",
+    "version": "6.2.0",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -213,6 +213,200 @@ class DefaultExtension extends MProvider {
     } catch (e) { return []; }
   }
 
+  // ── miruro.to catalog API (opt-in servers: kickassanime, icarus) ───────────
+  //
+  // The site's /api/v1 answers with application/octet-stream: the JSON is gzipped
+  // and then XORed with the repeating key "miruro/catalog". The app's Client hands
+  // a charset-less body back as Latin-1, so one char == one byte and we can undo
+  // both layers from res.body. Needs a pure-JS inflate (no DecompressionStream here).
+
+  _inflateRaw(src, pos) {
+    var out = [], bitBuf = 0, bitCnt = 0;
+    function bits(n) {
+      while (bitCnt < n) {
+        if (pos >= src.length) throw new Error("inflate: out of data");
+        bitBuf |= src[pos++] << bitCnt; bitCnt += 8;
+      }
+      var v = bitBuf & ((1 << n) - 1);
+      bitBuf >>>= n; bitCnt -= n;
+      return v;
+    }
+    function build(lengths, n) {
+      var count = [], offs = [], symbol = [], i;
+      for (i = 0; i < 16; i++) count[i] = 0;
+      for (i = 0; i < n; i++) count[lengths[i]]++;
+      offs[1] = 0;
+      for (i = 1; i < 15; i++) offs[i + 1] = offs[i] + count[i];
+      for (i = 0; i < n; i++) if (lengths[i] !== 0) symbol[offs[lengths[i]]++] = i;
+      return { count: count, symbol: symbol };
+    }
+    function decode(h) {
+      var code = 0, first = 0, index = 0;
+      for (var len = 1; len <= 15; len++) {
+        code |= bits(1);
+        var c = h.count[len];
+        if (code - c < first) return h.symbol[index + (code - first)];
+        index += c; first += c; first <<= 1; code <<= 1;
+      }
+      throw new Error("inflate: bad code");
+    }
+    var LBASE = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+    var LEXT  = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+    var DBASE = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+    var DEXT  = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+    var CLORDER = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+
+    function codes(lh, dh) {
+      for (;;) {
+        var sym = decode(lh);
+        if (sym < 256) { out.push(sym); continue; }
+        if (sym === 256) return;
+        sym -= 257;
+        if (sym >= 29) throw new Error("inflate: bad length");
+        var len = LBASE[sym] + bits(LEXT[sym]);
+        var ds = decode(dh);
+        if (ds >= 30) throw new Error("inflate: bad distance");
+        var dist = DBASE[ds] + bits(DEXT[ds]);
+        if (dist > out.length) throw new Error("inflate: distance too far");
+        var from = out.length - dist;
+        for (var k = 0; k < len; k++) out.push(out[from + k]);
+      }
+    }
+
+    var last, i;
+    do {
+      last = bits(1);
+      var type = bits(2);
+      if (type === 0) {
+        bitBuf = 0; bitCnt = 0;
+        var blen = src[pos] | (src[pos + 1] << 8);
+        pos += 4;
+        for (i = 0; i < blen; i++) out.push(src[pos++]);
+      } else if (type === 1) {
+        var fl = [];
+        for (i = 0; i < 144; i++) fl[i] = 8;
+        for (; i < 256; i++) fl[i] = 9;
+        for (; i < 280; i++) fl[i] = 7;
+        for (; i < 288; i++) fl[i] = 8;
+        var fd = [];
+        for (i = 0; i < 30; i++) fd[i] = 5;
+        codes(build(fl, 288), build(fd, 30));
+      } else if (type === 2) {
+        var nlen = bits(5) + 257, ndist = bits(5) + 1, ncode = bits(4) + 4;
+        var lengths = [];
+        for (i = 0; i < 19; i++) lengths[i] = 0;
+        for (i = 0; i < ncode; i++) lengths[CLORDER[i]] = bits(3);
+        var clh = build(lengths, 19);
+        var all = [];
+        while (all.length < nlen + ndist) {
+          var s = decode(clh);
+          if (s < 16) { all.push(s); }
+          else {
+            var prev = 0, rep;
+            if (s === 16) { prev = all[all.length - 1]; rep = 3 + bits(2); }
+            else if (s === 17) { rep = 3 + bits(3); }
+            else { rep = 11 + bits(7); }
+            for (var r = 0; r < rep; r++) all.push(prev);
+          }
+        }
+        codes(build(all.slice(0, nlen), nlen), build(all.slice(nlen), ndist));
+      } else {
+        throw new Error("inflate: bad block");
+      }
+    } while (!last);
+    return out;
+  }
+
+  _utf8(bytes) {
+    var s = "", i = 0, n = bytes.length;
+    while (i < n) {
+      var c = bytes[i++];
+      if (c < 0x80) { s += String.fromCharCode(c); }
+      else if (c < 0xe0) { s += String.fromCharCode(((c & 0x1f) << 6) | (bytes[i++] & 0x3f)); }
+      else if (c < 0xf0) { s += String.fromCharCode(((c & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f)); }
+      else {
+        var cp = ((c & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f);
+        cp -= 0x10000;
+        s += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+      }
+    }
+    return s;
+  }
+
+  // Turn a miruro /api/v1 response body into an object. Plain JSON passes through.
+  _catalogDecode(body) {
+    if (!body) return null;
+    var first = body.charAt(0);
+    if (first === "{" || first === "[") return JSON.parse(body);
+    var key = "miruro/catalog", b = [];
+    for (var i = 0; i < body.length; i++) b.push((body.charCodeAt(i) & 0xff) ^ key.charCodeAt(i % key.length));
+    if (b[0] !== 0x1f || b[1] !== 0x8b) throw new Error("catalog: not gzip");
+    var p = 10, flg = b[3];
+    if (flg & 4) p += 2 + (b[p] | (b[p + 1] << 8));
+    if (flg & 8) { while (b[p++] !== 0); }
+    if (flg & 16) { while (b[p++] !== 0); }
+    if (flg & 2) p += 2;
+    return JSON.parse(this._utf8(this._inflateRaw(b, p)));
+  }
+
+  async _catalogGet(path) {
+    var res = await this.client.get("https://www.miruro.to/api/v1" + path, {
+      "User-Agent": this.ua, "Referer": "https://www.miruro.to/", "Accept": "*/*",
+    });
+    if (!res || res.statusCode !== 200) return null;
+    return this._catalogDecode(res.body);
+  }
+
+  // Streams + subtitles for one episode from the site's own providers.
+  // `wanted` is the subset of ["kickassanime","icarus"] the user enabled.
+  async siteStreams(anilistId, num, type, wanted, label) {
+    var out = [];
+    try {
+      var found = await this._catalogGet("/anime?anilist_id_in=" + anilistId + "&limit=100");
+      var siteId = found && found.data && found.data[0] && found.data[0].id;
+      if (!siteId) return out;
+      var play = await this._catalogGet("/anime/" + siteId + "/episodes/" + num + "/play");
+      if (!play || !play.tracks) return out;
+      var nice = { kickassanime: "KickAss", icarus: "Icarus" };
+      for (var ti = 0; ti < play.tracks.length; ti++) {
+        var tr = play.tracks[ti];
+        // soft-sub ("ssub") is the sub we want; the plain "sub" track is hard-subbed.
+        if (!(tr.track === type || (type === "sub" && tr.track === "ssub"))) continue;
+        for (var pi = 0; pi < tr.providers.length; pi++) {
+          var pv = tr.providers[pi];
+          if (wanted.indexOf(pv.provider) < 0) continue;
+          var subs = [];
+          var raw = pv.subtitles || [];
+          for (var si = 0; si < raw.length; si++) {
+            if (!raw[si].file) continue;
+            subs.push({ file: raw[si].file, label: raw[si].label || raw[si].language || "Unknown", default: false });
+          }
+          // English first and default, like the other servers.
+          subs.sort(function(a, b) {
+            var ea = /^English$/.test(a.label) ? 0 : /^English/.test(a.label) ? 1 : 2;
+            var eb = /^English$/.test(b.label) ? 0 : /^English/.test(b.label) ? 1 : 2;
+            return ea - eb;
+          });
+          if (type === "sub" && subs.length) subs[0].default = true;
+          var servers = pv.servers || [];
+          for (var vi = 0; vi < servers.length; vi++) {
+            var sv = servers[vi], st = sv.streams || [];
+            if (!st.length || !st[0].url) continue;
+            var hdr = { "User-Agent": this.ua };
+            var sh = sv.headers || {};
+            for (var hk in sh) hdr[hk] = sh[hk];
+            out.push({
+              url: st[0].url, originalUrl: st[0].url,
+              quality: label(sv.server + " [" + type.toUpperCase() + " · " + nice[pv.provider] + "]"),
+              headers: hdr, subtitles: subs,
+            });
+          }
+        }
+      }
+    } catch (e) {}
+    return out;
+  }
+
   // ── Video list ─────────────────────────────────────────────────────────────
 
   async getVideoList(url) {
@@ -252,7 +446,13 @@ class DefaultExtension extends MProvider {
     for (var ki = 0; ki < known.length; ki++) {
       if (enabled.indexOf(known[ki]) >= 0) providers.push(known[ki]);
     }
-    if (!providers.length) providers = ["megaplay"];
+    // kickassanime / icarus come from miruro.to's own catalog API, not JustAnime.
+    var siteWanted = [];
+    var siteKnown = ["kickassanime", "icarus"];
+    for (var wi = 0; wi < siteKnown.length; wi++) {
+      if (enabled.indexOf(siteKnown[wi]) >= 0) siteWanted.push(siteKnown[wi]);
+    }
+    if (!providers.length && !siteWanted.length) providers = ["megaplay"];
 
     for (var pi = 0; pi < providers.length; pi++) {
       var provider = providers[pi];
@@ -326,6 +526,13 @@ class DefaultExtension extends MProvider {
       } catch (e) {}
     }
 
+    if (siteWanted.length) {
+      for (var ai = 0; ai < audioList.length; ai++) {
+        var extra = await this.siteStreams(id, num, audioList[ai], siteWanted, label);
+        for (var xi = 0; xi < extra.length; xi++) streams.push(extra[xi]);
+      }
+    }
+
     return streams;
   }
 
@@ -393,10 +600,10 @@ class DefaultExtension extends MProvider {
         key: "miruro_servers",
         multiSelectListPreference: {
           title: "Servers",
-          summary: "MegaPlay: HLS, usually only 1080p. AnimeGG: MP4, adds 360p-1080p alternates but is a separate rip.",
+          summary: "MegaPlay: HLS, usually only 1080p, few subtitle languages. AnimeGG: MP4, adds 360p-1080p alternates but is a separate rip. KickAss / Icarus: from miruro.to itself, with many more subtitle languages (10+).",
           values:      ["megaplay"],
-          entries:     ["MegaPlay (HLS)", "AnimeGG (MP4, extra qualities)"],
-          entryValues: ["megaplay", "animegg"],
+          entries:     ["MegaPlay (HLS)", "AnimeGG (MP4, extra qualities)", "KickAss (HLS, many subtitle languages)", "Icarus (HLS, many subtitle languages)"],
+          entryValues: ["megaplay", "animegg", "kickassanime", "icarus"],
         },
       },
       {

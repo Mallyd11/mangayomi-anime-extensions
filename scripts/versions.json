@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "Miruro": {
+            "name": "Miruro",
+            "version": "6.2.0",
+            "langs": "en",
+            "lastUpd": 1796652427.383139
+        },
         "Hanime": {
             "name": "Hanime",
             "version": "0.1.0",
@@ -125,12 +131,6 @@
         "Anidap": {
             "name": "Anidap",
             "version": "1.10.5",
-            "langs": "en",
-            "lastUpd": 1793544400.352881
-        },
-        "Miruro": {
-            "name": "Miruro",
-            "version": "6.1.15",
             "langs": "en",
             "lastUpd": 1793544400.352881
         },
