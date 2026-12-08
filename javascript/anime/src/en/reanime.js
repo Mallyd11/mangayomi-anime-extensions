@@ -14,7 +14,7 @@ const mangayomiSources = [
     "sourceCodeUrl":
       "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/reanime.js",
     "apiUrl": "https://reanime.cz",
-    "version": "0.5.5",
+    "version": "0.5.6",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -868,11 +868,12 @@ class DefaultExtension extends MProvider {
       r.variants.forEach((vrt) => {
         streams.push({
           url: vrt.url,
-          originalUrl: vrt.url,
+          originalUrl: vrt.originalUrl || vrt.url,
           quality: emb.label,
           // The player fetches the segments itself, so it needs the same
-          // browser-shaped header set the CDN demands (see cdnHeaders).
-          headers: this.cdnHeaders,
+          // browser-shaped header set the CDN demands (see cdnHeaders). The direct
+          // file only wants a Referer (see directVariants).
+          headers: vrt.headers || this.cdnHeaders,
           subtitles: r.subtitles,
           audios: vrt.audios || [],
         });
@@ -942,8 +943,74 @@ class DefaultExtension extends MProvider {
 
     let variants = [];
     try { variants = await this.buildVariants(masterUrl, pk, audioPref); } catch (e3) { variants = []; }
+    // The CDN moved its segments to a host that serves them only AES-encrypted (no raw .ts),
+    // which an EDL cannot play (see rawSegmentServed). The direct file needs no segments.
+    if (variants.length === 0) variants = await this.directVariants(html, masterUrl);
     if (variants.length === 0) return null;
     return { variants: variants, subtitles: this.parseSubtitles(html) };
+  }
+
+  // Whether the segment a stream's EDL would start with is really served as raw MPEG-TS. The
+  // EDL route needs that: each part is opened as a file of its own, so there is nowhere to
+  // decrypt the HLS AES-128 form. Since 2026-12 the CDN (lostdreamland.cc) answers only the
+  // encrypted .webp/.png names and 404s ".ts", so every segment of every EDL failed, the
+  // timeline raced to the end and the player skipped through the episode.
+  async rawSegmentServed(segUrl) {
+    try {
+      const res = await this.client.get(segUrl, Object.assign({}, this.cdnHeaders, { Range: "bytes=0-187" }));
+      return (res.statusCode === 200 || res.statusCode === 206) && !!res.body && res.body.charCodeAt(0) === 0x47;
+    } catch (e) { return false; }
+  }
+
+  // The direct download of the same video: one MKV with the picture, the Japanese and English
+  // audio and the embedded subtitles. Plays and seeks from a single file; the English track
+  // is picked in the player's audio menu (the segment route could preselect it).
+  async directVariants(html, masterUrl) {
+    try {
+      const headers = { "Referer": EMBED_HOST + "/" };
+      const dl = this.downloadUrl(html, masterUrl);
+      // originalUrl is what the downloader checks for a file extension, so it wants the real
+      // ".mkv" the link redirects to. Some gateways (fetch10 at the moment) serve the file
+      // from the link itself and never redirect; the same token opens fetch8 and fetch9,
+      // which do, so those are asked in turn. url stays the link as given.
+      let direct = await this.resolveDirectUrl(dl, headers);
+      for (const host of ["fetch8", "fetch9"]) {
+        if (direct) break;
+        const alt = dl.replace(/^(https?:\/\/)fetch\d+\./, "$1" + host + ".");
+        if (alt !== dl) direct = await this.resolveDirectUrl(alt, headers);
+      }
+      return [{ url: dl, originalUrl: direct || dl, headers: headers }];
+    } catch (e) { return []; }
+  }
+
+  // The video's direct download link: a progressive MKV holding the video, every audio track
+  // and the embedded subtitles. It needs none of the CDN's segments, which is why it still
+  // plays when the segment hosts change. Built from the embed page and the decrypted
+  // playlist URL; the token is the playlist URL's own.
+  downloadUrl(html, master) {
+    const videoId = this.matchOne(html, /video_id:"([0-9a-f-]{36})"/) || this.matchOne(master, /\/_v7\/([0-9a-f-]{36})\//);
+    const jwt = this.matchOne(master, /[?&]token=([^&]+)/);
+    const origin = master.split("/_v7/")[0];
+    if (!videoId || !jwt) throw new Error("no video id in the playlist URL");
+    return origin + "/download/" + videoId + "?token=" + jwt;
+  }
+
+  // The tokenised link's path carries no extension, and the token is bound to that exact
+  // path - appending anything to it, even before the query string, answers 400 Bad Request.
+  // So the *real* file the link redirects to (it ends in a genuine ".mkv" and is safe to
+  // open directly) is resolved for the downloader's extension check.
+  async resolveDirectUrl(downloadUrl, headers) {
+    try {
+      const c = new Client({ "useDartHttpClient": true, "followRedirects": false });
+      const h = Object.assign({}, headers, { "Range": "bytes=0-0" });
+      const res = await c.get(downloadUrl, h);
+      let loc = "";
+      for (const k in (res.headers || {})) {
+        if (String(k).toLowerCase() === "location") loc = String(res.headers[k] || "");
+      }
+      if (res.statusCode >= 300 && res.statusCode < 400 && /^https?:\/\//.test(loc)) return loc;
+    } catch (e) {}
+    return null;
   }
 
   // ── HLS playlist decryption / rewrite ──────────────────────────────────────
@@ -1181,6 +1248,7 @@ class DefaultExtension extends MProvider {
     if (master.indexOf("#EXT-X-STREAM-INF") < 0) {
       const flat = this.parseSegments(master, masterBase);
       if (flat.length === 0) return [];
+      if (!(await this.rawSegmentServed(flat[0].url))) throw new Error("segments are not served as raw MPEG-TS");
       return [{ url: this.toEdl(flat, "video", "") }];
     }
 
@@ -1245,6 +1313,7 @@ class DefaultExtension extends MProvider {
           if (j.video) throw new Error("empty video playlist");
           return null;
         }
+        if (j.video && !(await this.rawSegmentServed(segs[0].url))) throw new Error("segments are not served as raw MPEG-TS");
         const codec = j.video ? vCodec : aCodec;
         // Only the lazy form needs it (see toEdl); one small ranged request.
         const pts = codec ? await this.firstPts(segs[0].url, await this.segmentKey(text, base)) : null;
