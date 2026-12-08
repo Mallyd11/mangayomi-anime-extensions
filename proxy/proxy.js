@@ -4,6 +4,7 @@
 //      rejects them. The proxy rewrites them to end in /ts.ts.
 //   2. Every segment has a 70-byte PNG header before the MPEG-TS payload —
 //      libmpv fails format detection. The proxy strips it.
+// It also serves the playlists the ReAnime extension streams from (see reanime-hls.js).
 //
 // Usage:  node proxy.js
 // Proxy listens on http://localhost:8765
@@ -15,6 +16,7 @@
 const http  = require("http");
 const https = require("https");
 const { URL } = require("url");
+const { renderReanime } = require("./reanime-hls.js");
 
 const PORT = 8765;
 
@@ -53,6 +55,15 @@ http.createServer((req, res) => {
   let url;
   try { url = new URL(req.url, `http://localhost:${PORT}`); }
   catch (e) { res.writeHead(400); res.end("Bad request"); return; }
+
+  // ReAnime: turns the extension's compact description into plain HLS playlists (see
+  // reanime-hls.js). Nothing is fetched here; the player reads the key and segments from the CDN.
+  if (url.pathname === "/health" || url.pathname.indexOf("/reanime/") === 0) {
+    const r = renderReanime(url.pathname, url.searchParams.get("d"));
+    res.writeHead(r.status, { "Content-Type": r.type, "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" });
+    res.end(r.body);
+    return;
+  }
 
   const targetUrl = url.searchParams.get("url");
   const referer   = url.searchParams.get("referer") || "";

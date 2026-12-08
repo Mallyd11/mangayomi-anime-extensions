@@ -14,7 +14,7 @@ const mangayomiSources = [
     "sourceCodeUrl":
       "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/reanime.js",
     "apiUrl": "https://reanime.cz",
-    "version": "0.5.8",
+    "version": "0.5.9",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -484,6 +484,11 @@ var _vlCache = {};
 var _vlCacheTs = {};
 var VL_CACHE_TTL_MS = 5 * 60 * 1000;
 
+// Where the playlist helper (proxy/proxy.js or a deployed worker) lives, when it answered its
+// health check lately: { base, ok, ts }. See playlistHost().
+var _playlistHost = null;
+var DEFAULT_PLAYLIST_HOST = "http://localhost:8765";
+
 class DefaultExtension extends MProvider {
   constructor() {
     super();
@@ -907,9 +912,21 @@ class DefaultExtension extends MProvider {
     const masterUrl = dec.masterUrl;
     const pk = dec.pk;
 
+    // Fastest route: play straight from the CDN. Its playlists are obfuscated, so the player is
+    // given a plain copy served by the playlist helper (see cdnVariants); the video and key come
+    // from the CDN itself and start in about a second. Needs the helper to be reachable, which
+    // is checked first; without it, or if anything on this route fails, the routes below run.
+    const host = await this.playlistHost();
+    if (host) {
+      try {
+        const fast = await this.cdnVariants(host, masterUrl, pk, audioPref);
+        if (fast.length > 0) return { variants: fast, subtitles: this.parseSubtitles(html) };
+      } catch (e0) { /* fall through to the file */ }
+    }
+
     // Ask for the direct file at once, in step with the slower playlist check below: it is what
-    // plays on the current CDN, and its build (see kickBuild) is the longest part of opening an
-    // episode, so the clock should start as early as possible.
+    // plays when the CDN's segments cannot be played, and its build (see kickBuild) is the
+    // longest part of opening an episode, so the clock should start as early as possible.
     const kick = this.kickBuild(html, masterUrl);
     let variants = [];
     try { variants = await this.buildVariants(masterUrl, pk, audioPref); } catch (e3) { variants = []; }
@@ -975,6 +992,185 @@ class DefaultExtension extends MProvider {
     const masterUrl = utf8Decode(aesCbcDecrypt(aesKey, b64ToBytes(ivB64), b64ToBytes(cipherB64))).trim();
     if (!/^https?:\/\//.test(masterUrl)) return null;
     return { masterUrl: masterUrl, pk: pk };
+  }
+
+  // The playlist helper's address when it is switched on and answers its health check, else "".
+  // The check also proves it is the helper and not something else on that port. The result is
+  // kept for a minute so opening several episodes costs one request.
+  async playlistHost() {
+    let on = true;
+    try { on = this.getPreference("reanime_cdn_stream") !== false; } catch (e) { on = true; }
+    if (!on) return "";
+    let raw = "";
+    try { raw = String(this.getPreference("reanime_playlist_host") || "").trim(); } catch (e) { raw = ""; }
+    if (!raw) raw = DEFAULT_PLAYLIST_HOST;
+    if (!/^https?:\/\/[^/\s]+/.test(raw)) return "";
+    const base = raw.replace(/\/+$/, "");
+    const now = Date.now();
+    if (_playlistHost && _playlistHost.base === base && now - _playlistHost.ts < 60000) return _playlistHost.ok ? base : "";
+    let ok = false;
+    try {
+      const res = await new Client().get(base + "/health", {});
+      ok = res.statusCode === 200 && /reanime-hls ok/.test(res.body || "");
+    } catch (e) { ok = false; }
+    _playlistHost = { base: base, ok: ok, ts: now };
+    return ok ? base : "";
+  }
+
+  // The stream played from the CDN itself: the video's playlist and each audio track's, every
+  // one an address on the playlist helper that carries a compact description of the decrypted
+  // playlist (see proxy/reanime-hls.js), and the audio tracks handed over as `audios` the same
+  // way the EDL route always did, in the viewer's preferred order. Throws when anything does
+  // not look right (a segment the CDN refuses, a playlist that is not the expected shape) so
+  // the caller falls back to the direct file.
+  async cdnVariants(host, masterUrl, pk, audioPref) {
+    const masterBase = this.baseOf(masterUrl);
+    const master = await this.fetchPlaylist(masterUrl, pk);
+    const parsed = this.parseMaster(master);
+
+    let jobs;
+    if (!parsed) {
+      jobs = [{ text: master, base: masterBase, video: true }]; // already one flat playlist
+    } else {
+      jobs = [{ uri: parsed.videoUri, video: true }].concat(this.pickAudios(parsed.audios, audioPref).map((a) => ({ uri: a.uri, video: false, meta: a })));
+    }
+    const done = await Promise.all(jobs.map(async (j) => {
+      try {
+        let text = j.text, base = j.base;
+        if (!text) {
+          const u = this.absUrl(j.uri, masterBase);
+          base = this.baseOf(u);
+          text = await this.fetchPlaylist(u, pk);
+        }
+        const track = this.describeTrack(text, base);
+        if (!track) throw new Error("playlist not describable");
+        return { job: j, track: track };
+      } catch (e) {
+        if (j.video) throw e;
+        return null;
+      }
+    }));
+    const video = done[0];
+    if (!video) return [];
+    if (!(await this.cdnServes(video.track))) throw new Error("the CDN does not serve the segments");
+
+    const headers = { "Referer": EMBED_HOST + "/" };
+    // No ".m3u8" alias on the end (unlike the direct file's ".mkv"): that alias is what makes the
+    // app's downloader accept an entry, and this stream cannot be downloaded properly - its
+    // audio is separate, so the file would have no sound, and it needs the helper running.
+    const addr = (t) => host + "/reanime/media.m3u8?d=" + this.b64url(JSON.stringify(t));
+    const tracks = done.slice(1).filter((t) => t).map((t) => ({
+      file: addr(t.track),
+      label: t.job.meta.name || t.job.meta.lang || "Audio",
+      dub: this.isDubTrack(t.job.meta),
+    }));
+    const wantDub = audioPref === "dub" || audioPref === "dub_sub";
+    const ordered = tracks.filter((t) => t.dub === wantDub).concat(tracks.filter((t) => t.dub !== wantDub));
+    const u = addr(video.track);
+    return [{ url: u, originalUrl: u, headers: headers, audios: ordered.map((t) => ({ file: t.file, label: t.label })) }];
+  }
+
+  // One request for the first segment (a single byte of it): the CDN answers from here, with
+  // just the Referer the player will send, before the player is pointed at it.
+  async cdnServes(track) {
+    try {
+      const url = track.p + "0" + track.m + "." + this.EXT_BY_LETTER[track.e.charAt(0)];
+      const res = await this.client.get(url, { "Referer": EMBED_HOST + "/", "Range": "bytes=0-0" });
+      return res.statusCode === 200 || res.statusCode === 206;
+    } catch (e) { return false; }
+  }
+
+  get EXT_BY_LETTER() { return { w: "webp", p: "png", t: "ts", j: "jpg", g: "jpeg", i: "image", m: "m4s", a: "aac" }; }
+
+  b64url(text) {
+    return bytesToB64(utf8(text)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  // A decrypted media playlist as the compact description the playlist helper expands again
+  // (format in proxy/reanime-hls.js), or null when it is not the plain shape that description
+  // can carry: segments named <prefix>seg-<n><same text>.<ext> in order, at most one AES-128
+  // key, no byte ranges, discontinuities or init segment.
+  describeTrack(text, base) {
+    if (/#EXT-X-(MAP|BYTERANGE|DISCONTINUITY)/.test(text)) return null;
+    const keys = text.match(/#EXT-X-KEY:[^\n]*/g) || [];
+    if (keys.length > 1) return null;
+    let k = "", iv = "";
+    if (keys.length === 1 && !/METHOD=NONE/.test(keys[0])) {
+      const uri = /URI="([^"]+)"/.exec(keys[0]);
+      if (!/METHOD=AES-128/.test(keys[0]) || !uri) return null;
+      k = this.absUrl(uri[1], base);
+      // "../" in the key's address: normalise it the way the player would.
+      while (/\/[^/]+\/\.\.\//.test(k)) k = k.replace(/\/[^/]+\/\.\.\//, "/");
+      const m = /IV=0x([0-9a-fA-F]+)/.exec(keys[0]);
+      iv = m ? m[1] : "";
+    }
+    const letters = {};
+    const table = this.EXT_BY_LETTER;
+    Object.keys(table).forEach((l) => { letters[table[l]] = l; });
+    let prefix = null, mid = null, e = "", runs = [], last = null, dur = 0, n = 0;
+    const lines = text.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (line.indexOf("#EXTINF:") === 0) { dur = parseFloat(line.slice(8)) || 0; continue; }
+      if (!line || line.charAt(0) === "#") continue;
+      const m = /^(.*\/seg-)(\d+)([^/]*?)\.([A-Za-z0-9]+)$/.exec(this.absUrl(line, base));
+      if (!m || !letters[m[4]] || parseInt(m[2], 10) !== n || !(dur > 0)) return null;
+      if (prefix === null) { prefix = m[1]; mid = m[3]; }
+      else if (m[1] !== prefix || m[3] !== mid) return null;
+      e += letters[m[4]];
+      const us = Math.round(dur * 1e6);
+      if (last && last.us === us) { last.n++; } else { last = { us: us, n: 1 }; runs.push(last); }
+      dur = 0;
+      n++;
+    }
+    if (n === 0 || !/^https:\/\//.test(prefix)) return null;
+    const out = { k: k, p: prefix, m: mid, e: e, d: runs.map((r) => r.us.toString(36) + (r.n > 1 ? "*" + r.n : "")).join(",") };
+    if (iv) out.i = iv;
+    return JSON.stringify(out).length > 7000 ? null : out;
+  }
+
+  // The audio renditions to fetch for a preference: "sub only"/"dub only" drop the other one,
+  // and if that leaves nothing (no dub on this episode, say) every rendition is kept rather
+  // than handing back a silent video.
+  pickAudios(audios, audioPref) {
+    let wanted = audios;
+    if (audioPref === "sub") wanted = audios.filter((a) => !this.isDubTrack(a));
+    else if (audioPref === "dub") wanted = audios.filter((a) => this.isDubTrack(a));
+    return wanted.length === 0 ? audios : wanted;
+  }
+
+  // A master playlist's audio renditions and its video variant (the tallest, ties by bandwidth),
+  // or null when it is not a master at all (a flat media playlist).
+  parseMaster(master) {
+    if (master.indexOf("#EXT-X-STREAM-INF") < 0) return null;
+    const lines = master.split("\n");
+    const audios = []; // { uri, lang, name }
+    let videoUri = null, streamInf = "", bestH = -1, bestBw = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i].trim();
+      if (l.indexOf("#EXT-X-MEDIA:") === 0 && l.indexOf("TYPE=AUDIO") >= 0) {
+        const uri = (l.match(/URI="([^"]+)"/) || [])[1];
+        if (uri) audios.push({
+          uri: uri,
+          lang: (l.match(/LANGUAGE="([^"]+)"/) || [])[1] || "",
+          name: (l.match(/NAME="([^"]+)"/) || [])[1] || "",
+        });
+      } else if (l.indexOf("#EXT-X-STREAM-INF") === 0) {
+        const next = (lines[i + 1] || "").trim();
+        if (next && next.charAt(0) !== "#") {
+          // Some shows list several renditions (1080p, 720p, 640x360) — keep
+          // the tallest, falling back to the highest BANDWIDTH.  Taking the
+          // last one listed played a 640x360 rendition on A Returner's Magic
+          // Should Be Special S2.
+          const h = parseInt((l.match(/RESOLUTION=\d+x(\d+)/) || [])[1] || "0", 10);
+          const bw = parseInt((l.match(/BANDWIDTH=(\d+)/) || [])[1] || "0", 10);
+          if (!videoUri || h > bestH || (h === bestH && bw > bestBw)) {
+            videoUri = next; streamInf = l; bestH = h; bestBw = bw;
+          }
+        }
+      }
+    }
+    return { audios: audios, videoUri: videoUri, streamInf: streamInf };
   }
 
   // Whether the segment a stream's EDL would start with is really served as raw MPEG-TS. The
@@ -1341,34 +1537,8 @@ class DefaultExtension extends MProvider {
       return [{ url: this.toEdl(flat, "video", "") }];
     }
 
-    // Parse audio renditions and the (single) video variant.
-    const lines = master.split("\n");
-    const audios = []; // { uri, lang, name }
-    let videoUri = null, streamInf = "", bestH = -1, bestBw = -1;
-    for (let i = 0; i < lines.length; i++) {
-      const l = lines[i].trim();
-      if (l.indexOf("#EXT-X-MEDIA:") === 0 && l.indexOf("TYPE=AUDIO") >= 0) {
-        const uri = (l.match(/URI="([^"]+)"/) || [])[1];
-        if (uri) audios.push({
-          uri: uri,
-          lang: (l.match(/LANGUAGE="([^"]+)"/) || [])[1] || "",
-          name: (l.match(/NAME="([^"]+)"/) || [])[1] || "",
-        });
-      } else if (l.indexOf("#EXT-X-STREAM-INF") === 0) {
-        const next = (lines[i + 1] || "").trim();
-        if (next && next.charAt(0) !== "#") {
-          // Some shows list several renditions (1080p, 720p, 640x360) — keep
-          // the tallest, falling back to the highest BANDWIDTH.  Taking the
-          // last one listed played a 640x360 rendition on A Returner's Magic
-          // Should Be Special S2.
-          const h = parseInt((l.match(/RESOLUTION=\d+x(\d+)/) || [])[1] || "0", 10);
-          const bw = parseInt((l.match(/BANDWIDTH=(\d+)/) || [])[1] || "0", 10);
-          if (!videoUri || h > bestH || (h === bestH && bw > bestBw)) {
-            videoUri = next; streamInf = l; bestH = h; bestBw = bw;
-          }
-        }
-      }
-    }
+    const parsed = this.parseMaster(master);
+    const audios = parsed.audios, videoUri = parsed.videoUri, streamInf = parsed.streamInf;
     if (!videoUri) return [];
 
     const codecs = (streamInf.match(/CODECS="([^"]+)"/) || [])[1] || "";
@@ -1381,10 +1551,7 @@ class DefaultExtension extends MProvider {
     // viewer asked for dub only), fetch every rendition instead of handing
     // back a silent video — the video itself carries no audio, HLS splits it
     // into these separate renditions.
-    let wanted = audios;
-    if (audioPref === "sub") wanted = audios.filter((a) => !this.isDubTrack(a));
-    else if (audioPref === "dub") wanted = audios.filter((a) => this.isDubTrack(a));
-    if (wanted.length === 0) wanted = audios;
+    const wanted = this.pickAudios(audios, audioPref);
 
     // Each track is its own little chain — playlist, then its key, then the
     // first timestamp — and the chains do not depend on one another, so they run
@@ -1584,6 +1751,31 @@ class DefaultExtension extends MProvider {
           values: ["hd1"],
           entries: ["HD-1 (default)", "HD-2"],
           entryValues: ["hd1", "hd2"],
+        },
+      },
+      {
+        key: "reanime_cdn_stream",
+        checkBoxPreference: {
+          title: "Stream from the CDN (fast start)",
+          summary: "Plays reanime's own video servers directly, so an episode starts in about a second " +
+            "instead of waiting ~25 s for the file to be built. Needs the playlist helper below to be " +
+            "running (proxy/proxy.js on this PC, or a deployed worker); when it is not reachable the " +
+            "direct file is used instead. Turn off to download episodes: only the direct file can " +
+            "be downloaded (with its sound and subtitles).",
+          value: true,
+        },
+      },
+      {
+        key: "reanime_playlist_host",
+        editTextPreference: {
+          title: "Playlist helper address",
+          summary: "Where proxy/proxy.js runs (this PC by default) or the https address of a deployed worker.",
+          value: DEFAULT_PLAYLIST_HOST,
+          dialogTitle: "Playlist helper address",
+          dialogMessage: "reanime hides its playlists, so the player is given a plain copy made by a small " +
+            "helper: run \"node proxy/proxy.js\" on this PC (the default address), or deploy proxy/worker.js " +
+            "as a Cloudflare Worker and paste its https address here (needed on iOS). The helper never " +
+            "fetches the video; the player reads it from reanime's servers.",
         },
       },
       {
