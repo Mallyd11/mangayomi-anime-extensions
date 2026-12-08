@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "AllWish": {
+            "name": "AllWish",
+            "version": "0.2.1",
+            "langs": "en",
+            "lastUpd": 1796759499.765239
+        },
         "AniWave": {
             "name": "AniWave",
             "version": "0.3.1",
@@ -67,12 +73,6 @@
             "version": "0.1.0",
             "langs": "en",
             "lastUpd": 1796249231.918431
-        },
-        "AllWish": {
-            "name": "AllWish",
-            "version": "0.2.0",
-            "langs": "en",
-            "lastUpd": 1796242451.791996
         },
         "NomorFlix": {
             "name": "NomorFlix",

@@ -7,7 +7,7 @@ const mangayomiSources = [
     "iconUrl": "https://www.google.com/s2/favicons?sz=256&domain=https://anirex.to",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.2.0",
+    "version": "0.2.1",
     "pkgPath": "anime/src/en/allwish.js",
     "isManga": false,
     "isNsfw": false,
@@ -444,6 +444,7 @@ var AW_STATUSES = [["Any", ""], ["Finished", "FINISHED"], ["Releasing", "RELEASI
 var AW_SEASONS = [["Any", ""], ["Winter", "WINTER"], ["Spring", "SPRING"], ["Summer", "SUMMER"], ["Fall", "FALL"]];
 var AW_COUNTRIES = [["Any", ""], ["Japan", "JP"], ["South Korea", "KR"], ["China", "CN"], ["Taiwan", "TW"]];
 var AW_PAGE_SIZE = 24;
+var AW_PREFETCHED = {};
 
 class DefaultExtension extends MProvider {
   constructor() {
@@ -752,7 +753,10 @@ class DefaultExtension extends MProvider {
   }
 
   // A server here is a first-hop mirror of the same file (see FX_SERVER_HOSTS).
-  get KNOWN_SERVERS() { return ["fetch8", "fetch9"]; }
+  // fetch8 is not offered: it only redirects to dl.spacedl.top, which answered 429 (Cloudflare
+  // 1027, its daily limit) on 2026-12-08. fetch9 serves the file itself. Each mirror builds
+  // its own copy, so listing both would also mean waiting for two builds.
+  get KNOWN_SERVERS() { return ["fetch9"]; }
 
   readPref(key, fallback) {
     var v;
@@ -782,18 +786,9 @@ class DefaultExtension extends MProvider {
     return audio === "dub_sub" ? ["Dub", "Sub"] : ["Sub", "Dub"];
   }
 
-  // The servers the viewer ticked (both by default), in KNOWN_SERVERS order, with the
-  // "play first" choice moved to the front. Nothing is dropped by the reordering.
+  // The servers listed in the player (see KNOWN_SERVERS).
   enabledServers() {
-    var all = this.KNOWN_SERVERS;
-    var ticked = this.readPref("allwish_pref_servers", null);
-    var picked = all.filter(function (s) { return ticked && ticked.indexOf(s) >= 0; });
-    if (!picked.length) picked = all.slice();
-    var first = this.readPref("allwish_pref_server", "auto");
-    if (picked.indexOf(first) > 0) {
-      picked = [first].concat(picked.filter(function (s) { return s !== first; }));
-    }
-    return picked;
+    return this.KNOWN_SERVERS.slice();
   }
 
   headerValue(headers, name) {
@@ -807,24 +802,69 @@ class DefaultExtension extends MProvider {
 
   // The tokenised link's path carries no extension, and the token is bound to that exact
   // path - appending anything to it, even before the query string, answers 400 Bad Request.
-  // Confirmed the hard way: the app opens a video's originalUrl (not url) the very first
-  // time a fresh player screen appears, before any server switch is possible - on Windows a
-  // 400 there left the player stuck on its buffering spinner forever (mpv had already given
-  // up, with nothing queued to retry). v0.1.3 papered over the downloader's extension check
-  // with a ".mkv" alias of that same broken path; this resolves the *real* file the link
-  // redirects to instead, which already ends in a genuine ".mkv" on its own and is always
-  // safe to open directly, whichever field it ends up in.
-  async resolveDirectUrl(downloadUrl, headers) {
+  // The direct file is built on request since 2026-12-08: flixcloud's gateway remuxes it on
+  // the first ask (about 60x real time, ~25 s for a 24 minute episode) and until it is whole
+  // the link answers "202 building" with a little JSON and serves no bytes at all, not even
+  // a Range 0-0. The player cannot open that: Windows sat buffering forever and iOS skipped
+  // to the next episode. So the link is probed first (the probe is also what starts a build)
+  // and, while it builds, "<link>/progress" is read: a server-sent-events stream that ends
+  // once the file is ready, which makes a wait with no timer (the app's JavaScript has none).
+  async isBuilding(dl, headers) {
     try {
       var c = new Client({ "useDartHttpClient": true, "followRedirects": false });
       var h = {};
       for (var k in headers) h[k] = headers[k];
       h["Range"] = "bytes=0-0";
-      var res = await c.get(downloadUrl, h);
-      var loc = this.headerValue(res.headers, "location");
-      if (res.statusCode >= 300 && res.statusCode < 400 && /^https?:\/\//.test(loc)) return loc;
-    } catch (e) {}
-    return null;
+      var res = await c.get(dl, h);
+      return res.statusCode === 202;
+    } catch (e) { return false; }
+  }
+
+  // Gives up after a few rounds or ~30 s so a very long file cannot outlast the app's own
+  // 40 s limit for an extension call; the build carries on server side, so a retry finds it
+  // done. `alongside` runs during the first round (the next episode's preparation).
+  async waitUntilBuilt(dl, headers, alongside) {
+    var started = Date.now();
+    var progressUrl = dl.replace(/(\/download\/[0-9a-f-]+)\?/, "$1/progress?");
+    var self = this;
+    var building = await this.isBuilding(dl, headers);
+    for (var round = 0; round < 3 && building; round++) {
+      if (Date.now() - started > 30000) break;
+      await Promise.all([
+        (async function () { try { await self.client.get(progressUrl, headers); } catch (e) {} })(),
+        round === 0 ? alongside : null,
+      ]);
+      building = await this.isBuilding(dl, headers);
+    }
+    return building;
+  }
+
+  prefetchEnabled() {
+    var v = this.readPref("allwish_pref_prefetch", true);
+    return v === true || v === "true";
+  }
+
+  // The next episode's download link, so its build can be started ahead of being opened (a
+  // probe is what starts a build; a file already built just answers). Never rejects; null
+  // when there is no next episode or it cannot be resolved. An episode asked for in the last
+  // 20 minutes is skipped.
+  async nextEpisodeLink(anilistId, episode) {
+    try {
+      var n = Number(episode);
+      if (!(n >= 0) || Math.floor(n) !== n) return null;
+      var memo = anilistId + "|" + (n + 1);
+      var now = Date.now();
+      if (AW_PREFETCHED[memo] && now - AW_PREFETCHED[memo] < 20 * 60 * 1000) return null;
+      var watch = await this.api("/v1/watch/" + anilistId + "/" + (n + 1));
+      var players = [];
+      var servers = watch.servers || [];
+      for (var p = 0; p < servers.length; p++) if (servers[p] && servers[p].player_url) players.push(servers[p].player_url);
+      if (!players.length) return null;
+      var shared = await this.sharedStream(players);
+      if (!shared.data) return null;
+      AW_PREFETCHED[memo] = now;
+      return shared.data.dl;
+    } catch (e) { return null; }
   }
 
   // The master m3u8 carries the real resolution and the separate English audio rendition.
@@ -1139,16 +1179,12 @@ class DefaultExtension extends MProvider {
     // it is what plays and what a queued or retried download uses. It is dead 15 minutes
     // after this direct file link is issued (404, mid-file ranges included) - reopen the
     // episode if a very long session outlives that.
-    var jobs = servers.map(function (s) { return self.resolveDirectUrl(self.mirrorUrl(data.dl, s), headers); });
-    jobs.push(this.masterInfo(data.master, headers, data.pk));
-    var results = await Promise.all(jobs);
-    var info = results[servers.length] || { res: "", audio: null };
+    var info = (await this.masterInfo(data.master, headers, data.pk)) || { res: "", audio: null };
 
     return servers.map(function (s, i) {
       return {
         server: s,
         dl: self.mirrorUrl(data.dl, s),
-        direct: results[i],
         res: info.res,
         audio: info.audio,
         headers: headers,
@@ -1192,7 +1228,10 @@ class DefaultExtension extends MProvider {
     function plain(kind, tag, name) {
       return {
         url: base.dl + tag,
-        originalUrl: (base.direct || base.dl) + tag,
+        // What the app plays first on a fresh player screen, so it must open: the same link.
+        // The gateway ignores the extra parameter (as ReAnime found on fetch8/9/10); the
+        // resolved *.spacedl.top file it redirects to answered 429 when opened directly.
+        originalUrl: base.dl + "&x=.mkv" + tag,
         quality: label + " · " + name,
         headers: base.headers,
         subtitles: base.subs,
@@ -1248,23 +1287,25 @@ class DefaultExtension extends MProvider {
       throw new Error("AllWish has no playable stream for this episode (" + shared.errors.join("; ") + ")");
     }
 
-    var bases = await this.serverBases(shared.data, this.enabledServers());
+    // Hand the player a file that is ready, never one still being built. All mirrors serve
+    // the same build, so one wait covers every server entry. The next episode is prepared
+    // during the wait and its build is started only after this one is done (building both at
+    // once slowed ReAnime's current episode by ~5 s).
+    var headers = { "Referer": "https://flixcloud.cc/" };
+    var next = this.prefetchEnabled() ? this.nextEpisodeLink(anilistId, episode) : null;
+    var stillBuilding = await this.waitUntilBuilt(this.mirrorUrl(shared.data.dl, this.enabledServers()[0]), headers, next);
+    if (stillBuilding) throw new Error("AllWish is still preparing this episode's file. Tap Retry in a few seconds.");
+    var nextDl = next ? await next : null;
+    var basesJob = this.serverBases(shared.data, this.enabledServers());
+    var bases = (await Promise.all([basesJob, nextDl ? this.isBuilding(nextDl, headers) : null]))[0];
     var subs = await this.defaultSubtitles(bases[0].rawSubs, kinds[0], bases[0].headers);
     for (var q = 0; q < bases.length; q++) bases[q].subs = subs;
 
+    // English audio is a track inside the file (the player's audio menu). The Dub entry used
+    // to preselect it with an EDL over the CDN's raw segments, which the CDN stopped serving
+    // on 2026-12-08, so Dub is the plain file now.
     var audioBody = null;
     this._why = "";
-    if (kinds.indexOf("Dub") >= 0) {
-      if (!this.dubAudioEnabled()) {
-        this._why = "English audio is off";
-      } else {
-        for (var b = 0; b < bases.length && !audioBody; b++) {
-          if (bases[b].audio) audioBody = await this.englishAudioEdl(bases[b].audio, bases[b].headers, bases[b].pk);
-        }
-        if (!audioBody && !this._why) this._why = "no English audio listed";
-      }
-    }
-
     var videos = [];
     for (var e = 0; e < bases.length; e++) videos = videos.concat(this.entriesFor(bases[e], kinds, audioBody));
     return videos;
@@ -1294,26 +1335,6 @@ class DefaultExtension extends MProvider {
   getSourcePreferences() {
     return [
       {
-        key: "allwish_pref_servers",
-        multiSelectListPreference: {
-          title: "Servers",
-          summary: "Servers listed in the player's picker. Both are mirrors of the same video, so if one buffers or will not start, switch to the other in the player. A server you untick is only used if the ticked ones fail.",
-          values: ["fetch8", "fetch9"],
-          entries: ["fetch8", "fetch9"],
-          entryValues: ["fetch8", "fetch9"],
-        },
-      },
-      {
-        key: "allwish_pref_server",
-        listPreference: {
-          title: "Server to play first",
-          summary: "The server the player starts with, and the one downloads use.",
-          valueIndex: 0,
-          entries: ["Auto (fetch8)", "fetch8", "fetch9"],
-          entryValues: ["auto", "fetch8", "fetch9"],
-        },
-      },
-      {
         key: "allwish_pref_audio",
         listPreference: {
           title: "Preferred audio",
@@ -1337,10 +1358,10 @@ class DefaultExtension extends MProvider {
         },
       },
       {
-        key: "allwish_pref_dub_audio",
+        key: "allwish_pref_prefetch",
         checkBoxPreference: {
-          title: "English audio on Dub",
-          summary: "The Dub entry plays the separate English audio with the picture, so choosing Dub starts in English. Turn this off if Dub will not play or buffers: Dub then opens the same file as Sub, with both audio tracks in the player's audio menu.",
+          title: "Prepare the next episode",
+          summary: "The site builds each episode's file the first time it is opened, which takes about 25 seconds. With this on, opening an episode also starts the next one's, so it plays straight away.",
           value: true,
         },
       },
