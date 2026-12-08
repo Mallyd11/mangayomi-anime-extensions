@@ -8,7 +8,7 @@ const mangayomiSources = [
     "iconUrl": "https://www.google.com/s2/favicons?sz=256&domain=https://1anime.app",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.3.2",
+    "version": "0.3.3",
     "pkgPath": "anime/src/en/oneanime.js",
     "isManga": false,
     "isNsfw": false,
@@ -424,8 +424,6 @@ var OA_AUDIO_PTS = 1.4;
 // token-carrying playlist URL; ZenV2's newer one does not. Kept for the session so a working
 // one is not retried second.
 var OA_GOOD_PROVIDER = "Zen";
-// ZenV2 and Zen are the same flixcloud video on two first-hop mirrors; the token opens both.
-var OA_SERVER_HOSTS = { "ZenV2": "fetch8", "Zen": "fetch9" };
 // ~2.8 hours of 4 s segments. A movie of 2 h is ~1800 parts (~230 KB of URL); beyond this
 // the plain file is used rather than hand the player an unreasonably large URL.
 var OA_MAX_AUDIO_SEGMENTS = 2500;
@@ -867,26 +865,40 @@ class DefaultExtension extends MProvider {
     return "";
   }
 
-  // The tokenised link's path carries no extension, and the token is bound to that exact
-  // path - appending anything to it, even before the query string, answers 400 Bad Request.
-  // Confirmed the hard way: the app opens a video's originalUrl (not url) the very first
-  // time a fresh player screen appears, before any server switch is possible - on Windows a
-  // 400 there left the player stuck on its buffering spinner forever (mpv had already given
-  // up, with nothing queued to retry). v0.1.3 papered over the downloader's extension check
-  // with a ".mkv" alias of that same broken path; this resolves the *real* file the link
-  // redirects to instead, which already ends in a genuine ".mkv" on its own and is always
-  // safe to open directly, whichever field it ends up in.
-  async resolveDirectUrl(downloadUrl, headers) {
+  // The tokenised download link is the only thing that still plays: the CDN stopped serving
+  // raw segments (they are AES-encrypted now), but the gateway turns the video into one MKV
+  // (picture, Japanese and English audio, embedded subtitles) that needs no segments. That
+  // file is BUILT on the first request (~60x real time, ~25 s for a 24 minute episode; the
+  // host serves none of it before it is whole) and until then the link answers "202 building"
+  // with a little JSON that the player cannot open: Windows sat on its buffering spinner,
+  // iOS skipped from episode to episode. So the link is only handed over once it is ready.
+  //
+  // One probe of the link, without following the redirect a ready file answers with. The
+  // request itself is what starts a build. Never rejects.
+  async isBuilding(downloadUrl, headers) {
     try {
       var c = new Client({ "useDartHttpClient": true, "followRedirects": false });
       var h = {};
       for (var k in headers) h[k] = headers[k];
       h["Range"] = "bytes=0-0";
       var res = await c.get(downloadUrl, h);
-      var loc = this.headerValue(res.headers, "location");
-      if (res.statusCode >= 300 && res.statusCode < 400 && /^https?:\/\//.test(loc)) return loc;
-    } catch (e) {}
-    return null;
+      return res.statusCode === 202;
+    } catch (e) { return false; }
+  }
+
+  // Block until the build is done. "<link>/progress" is a server-sent-events stream that stays
+  // open until the status is "ready", so reading it is a wait that needs no timer (the app's
+  // JavaScript has none). Each round re-asks the link; it gives up after a few rounds or
+  // ~30 s so a long file cannot outlast the app's 40 s limit for an extension call - the build
+  // carries on server side, so the next try finds it done.
+  async waitUntilBuilt(downloadUrl, headers, building) {
+    var started = Date.now();
+    var progressUrl = downloadUrl.replace(/(\/download\/[0-9a-f-]+)\?/, "$1/progress?");
+    for (var round = 0; round < 3 && building; round++) {
+      if (Date.now() - started > 30000) return;
+      try { await this.client.get(progressUrl, headers); } catch (e) {}
+      building = await this.isBuilding(downloadUrl, headers);
+    }
   }
 
   // The master m3u8 carries the real resolution and the separate English audio rendition.
@@ -962,17 +974,17 @@ class DefaultExtension extends MProvider {
           if (pinned < 0) pinned = s;
         }
       }
-      // Only a segment moved to the pinned vault needs checking that it holds this video.
-      if (pinned >= 0) {
-        var probe = {};
-        for (var k in headers) probe[k] = headers[k];
-        probe["Range"] = "bytes=0-187";
-        var check = null;
-        try {
-          check = await this.client.get(urls[pinned], probe);
-        } catch (e) {} // unverifiable from here; the player has its own network stack
-        if (check && check.statusCode !== 200 && check.statusCode !== 206) return this.why("audio mirror HTTP " + check.statusCode);
-      }
+      // The first segment must really be served as raw .ts. Since 2026-12-08 the CDN answers
+      // 404 to that form (its segments are AES-encrypted), which leaves the plain file, whose
+      // audio menu holds the English track.
+      var probe = {};
+      for (var k in headers) probe[k] = headers[k];
+      probe["Range"] = "bytes=0-187";
+      var check = null;
+      try {
+        check = await this.client.get(urls[pinned >= 0 ? pinned : 0], probe);
+      } catch (e) {} // unverifiable from here; the player has its own network stack
+      if (check && check.statusCode !== 200 && check.statusCode !== 206) return this.why("English audio: pick it in the player menu");
 
       var at = OA_AUDIO_PTS;
       var parts = ["!delay_open,media_type=audio,codec=aac", "!track_meta,lang=eng,title=English"];
@@ -1182,11 +1194,6 @@ class DefaultExtension extends MProvider {
     return { data: null, errors: errors };
   }
 
-  mirrorUrl(dl, server) {
-    var host = OA_SERVER_HOSTS[server];
-    return host ? dl.replace(/^(https?:\/\/)fetch\d+\./, "$1" + host + ".") : dl;
-  }
-
   // The picker bases for the ticked servers, all from one resolved embed.
   async serverBases(data, servers) {
     // The CDN wants just a Referer. No User-Agent: it does not check it, and mpv splits its
@@ -1194,20 +1201,19 @@ class DefaultExtension extends MProvider {
     var headers = { "Referer": "https://flixcloud.cc/" };
     var self = this;
 
-    // The tokenised link is good for 6 hours and the CDN re-signs it on every request, so
-    // it is what plays and what a queued or retried download uses. It is dead 15 minutes
-    // after this direct file link is issued (404, mid-file ranges included) - reopen the
-    // episode if a very long session outlives that.
-    var jobs = servers.map(function (s) { return self.resolveDirectUrl(self.mirrorUrl(data.dl, s), headers); });
-    jobs.push(this.masterInfo(data.master, headers, data.pk));
-    var results = await Promise.all(jobs);
-    var info = results[servers.length] || { res: "", audio: null };
+    // The link must be opened on the host that issued it: the other mirror (fetch8) answers
+    // with a redirect to a *.spacedl.top file that refuses to be opened ("429 Too Many
+    // Requests"), and fetch10/11 have not built this video. Asking is what starts the build
+    // (see isBuilding), and the file is only handed over once it is ready.
+    var infoJob = this.masterInfo(data.master, headers, data.pk);
+    await this.waitUntilBuilt(data.dl, headers, await this.isBuilding(data.dl, headers));
+    var info = (await infoJob) || { res: "", audio: null };
+    servers = ["Zen"];
 
     return servers.map(function (s, i) {
       return {
         server: s,
-        dl: self.mirrorUrl(data.dl, s),
-        direct: results[i],
+        dl: data.dl,
         res: info.res,
         audio: info.audio,
         headers: headers,
@@ -1251,7 +1257,10 @@ class DefaultExtension extends MProvider {
     function plain(kind, tag, name) {
       return {
         url: base.dl + tag,
-        originalUrl: (base.direct || base.dl) + tag,
+        // originalUrl is what the app plays first and what the downloader checks for a file
+        // extension. The extra query parameter is ignored by the gateway (checked on fetch9
+        // and fetch10) and only gives the link a ".mkv" ending.
+        originalUrl: base.dl + "&x=.mkv" + tag,
         quality: label + " · " + name,
         headers: base.headers,
         subtitles: base.subs,
@@ -1261,7 +1270,7 @@ class DefaultExtension extends MProvider {
     for (var i = 0; i < kinds.length; i++) {
       var kind = kinds[i];
       if (kind === "Dub" && !audioBody && this._why) {
-        out.push(plain(kind, "#dub", "Dub (Japanese audio: " + this._why + ")"));
+        out.push(plain(kind, "#dub", "Dub (" + this._why + ")"));
         continue;
       }
       if (kind === "Dub" && audioBody) {
@@ -1317,8 +1326,11 @@ class DefaultExtension extends MProvider {
       if (!this.dubAudioEnabled()) {
         this._why = "English audio is off";
       } else {
-        for (var b = 0; b < bases.length && !audioBody; b++) {
-          if (bases[b].audio) audioBody = await this.englishAudioEdl(bases[b].audio, bases[b].headers, bases[b].pk);
+        // One attempt: every server's playlist is the same video's.
+        for (var b = 0; b < bases.length; b++) {
+          if (!bases[b].audio) continue;
+          audioBody = await this.englishAudioEdl(bases[b].audio, bases[b].headers, bases[b].pk);
+          break;
         }
         if (!audioBody && !this._why) this._why = "no English audio listed";
       }
@@ -1402,7 +1414,7 @@ class DefaultExtension extends MProvider {
         key: "oneanime_pref_servers",
         multiSelectListPreference: {
           title: "Servers",
-          summary: "Servers listed in the player's picker. ZenV2 and Zen are two mirrors of the same stream, so if one buffers or will not start, switch to the other in the player. A server you untick is only used if the ticked ones fail.",
+          summary: "Only Zen's download host plays right now (the ZenV2 mirror redirects to a file host that refuses connections), so this has no effect for the moment.",
           values: ["ZenV2", "Zen"],
           entries: ["ZenV2 (fetch8 mirror)", "Zen (fetch9 mirror)"],
           entryValues: ["ZenV2", "Zen"],

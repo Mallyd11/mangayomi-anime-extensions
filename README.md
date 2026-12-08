@@ -19,7 +19,7 @@ This repository contains the available javascript extension catalogues for the M
 
 | Name | Version | Downloads | Sub/Dub | Last Updated |
 |------|---------|-----------|---------|--------------|
-| 1Anime | 0.3.2 | ? | Sub+Dub | 2026/12/01 |
+| 1Anime | 0.3.3 | ? | Sub+Dub | 2026/12/08 |
 | AllWish | 0.2.0 | Yes | Sub+Dub | 2026/12/02 |
 | AniKoto | 0.4.30 | No | Sub+Dub | 2026/11/01 |
 | AniPM | 0.1.7 | ? | Sub+Dub | 2026/11/14 |

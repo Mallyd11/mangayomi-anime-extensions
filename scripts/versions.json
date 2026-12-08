@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "1Anime": {
+            "name": "1Anime",
+            "version": "0.3.3",
+            "langs": "en",
+            "lastUpd": 1796759058.588687
+        },
         "ReAnime": {
             "name": "ReAnime",
             "version": "0.5.10",
@@ -67,12 +73,6 @@
             "version": "0.2.0",
             "langs": "en",
             "lastUpd": 1796242451.791996
-        },
-        "1Anime": {
-            "name": "1Anime",
-            "version": "0.3.2",
-            "langs": "en",
-            "lastUpd": 1796144143.136494
         },
         "NomorFlix": {
             "name": "NomorFlix",
