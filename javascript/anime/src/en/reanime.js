@@ -14,7 +14,7 @@ const mangayomiSources = [
     "sourceCodeUrl":
       "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/reanime.js",
     "apiUrl": "https://reanime.cz",
-    "version": "0.5.6",
+    "version": "0.5.7",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -969,17 +969,16 @@ class DefaultExtension extends MProvider {
     try {
       const headers = { "Referer": EMBED_HOST + "/" };
       const dl = this.downloadUrl(html, masterUrl);
-      // originalUrl is what the downloader checks for a file extension, so it wants the real
-      // ".mkv" the link redirects to. Some gateways (fetch10 at the moment) serve the file
-      // from the link itself and never redirect; the same token opens fetch8 and fetch9,
-      // which do, so those are asked in turn. url stays the link as given.
-      let direct = await this.resolveDirectUrl(dl, headers);
-      for (const host of ["fetch8", "fetch9"]) {
-        if (direct) break;
-        const alt = dl.replace(/^(https?:\/\/)fetch\d+\./, "$1" + host + ".");
-        if (alt !== dl) direct = await this.resolveDirectUrl(alt, headers);
-      }
-      return [{ url: dl, originalUrl: direct || dl, headers: headers }];
+      // The file is built on request: until then the link answers "202 building" with a little
+      // JSON, which the player cannot open (Windows sat buffering, iOS skipped to the next
+      // episode). Wait for it here so the player is only ever handed a file that is ready.
+      await this.waitUntilBuilt(dl, headers);
+      // originalUrl is what the app plays first and what the downloader checks for a file
+      // extension. It must open, so it is the same link; the extra query parameter (ignored by
+      // the gateway, checked on fetch9 and fetch10) only gives it a ".mkv" ending. The
+      // signed *.spacedl.top file the link redirects to was tried here and is not reliable
+      // to open directly (429 Too Many Requests). url stays the link as given.
+      return [{ url: dl, originalUrl: dl + "&x=.mkv", headers: headers }];
     } catch (e) { return []; }
   }
 
@@ -995,22 +994,27 @@ class DefaultExtension extends MProvider {
     return origin + "/download/" + videoId + "?token=" + jwt;
   }
 
-  // The tokenised link's path carries no extension, and the token is bound to that exact
-  // path - appending anything to it, even before the query string, answers 400 Bad Request.
-  // So the *real* file the link redirects to (it ends in a genuine ".mkv" and is safe to
-  // open directly) is resolved for the downloader's extension check.
-  async resolveDirectUrl(downloadUrl, headers) {
-    try {
-      const c = new Client({ "useDartHttpClient": true, "followRedirects": false });
-      const h = Object.assign({}, headers, { "Range": "bytes=0-0" });
-      const res = await c.get(downloadUrl, h);
-      let loc = "";
-      for (const k in (res.headers || {})) {
-        if (String(k).toLowerCase() === "location") loc = String(res.headers[k] || "");
-      }
-      if (res.statusCode >= 300 && res.statusCode < 400 && /^https?:\/\//.test(loc)) return loc;
-    } catch (e) {}
-    return null;
+  // Block until the gateway has finished building the download. A first request starts the
+  // build (about 60x real time, so ~25 s for a 24 minute episode) and answers 202; its
+  // "<link>/progress" companion is a server-sent-events stream that stays open and ends once
+  // the status is "ready". Reading it is therefore a wait with no timer needed. Each round
+  // re-asks the link itself (without following the redirect a ready file answers with), and
+  // gives up after a few rounds or ~30 s so a very long file cannot outlast the app's own
+  // 40 s limit for an extension call: the build carries on server side, so the next try finds
+  // it done.
+  async waitUntilBuilt(dl, headers) {
+    const started = Date.now();
+    const progressUrl = dl.replace(/(\/download\/[0-9a-f-]+)\?/, "$1/progress?");
+    for (let round = 0; round < 3; round++) {
+      let building = false;
+      try {
+        const c = new Client({ "useDartHttpClient": true, "followRedirects": false });
+        const res = await c.get(dl, Object.assign({}, headers, { "Range": "bytes=0-0" }));
+        building = res.statusCode === 202;
+      } catch (e) { return; }
+      if (!building || Date.now() - started > 30000) return;
+      try { await this.client.get(progressUrl, headers); } catch (e) { return; }
+    }
   }
 
   // ── HLS playlist decryption / rewrite ──────────────────────────────────────
