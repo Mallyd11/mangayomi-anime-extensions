@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "AniWave": {
+            "name": "AniWave",
+            "version": "0.3.1",
+            "langs": "en",
+            "lastUpd": 1796759313.730781
+        },
         "1Anime": {
             "name": "1Anime",
             "version": "0.3.3",
@@ -37,12 +43,6 @@
             "version": "0.5.10",
             "langs": "en",
             "lastUpd": 1796757849.83053
-        },
-        "AniWave": {
-            "name": "AniWave",
-            "version": "0.3.0",
-            "langs": "en",
-            "lastUpd": 1796740097.551924
         },
         "Miruro": {
             "name": "Miruro",

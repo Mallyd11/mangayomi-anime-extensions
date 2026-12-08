@@ -8,7 +8,7 @@ const mangayomiSources = [
     "iconUrl": "https://www.google.com/s2/favicons?sz=256&domain=https://aniwave.ms",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.3.0",
+    "version": "0.3.1",
     "pkgPath": "anime/src/en/aniwave.js",
     "isManga": false,
     "isNsfw": false,
@@ -163,10 +163,36 @@ class DefaultExtension extends MProvider {
     return true;
   }
 
+  // The site's own popularity sort is not actually ranked: /most-popular and
+  // /browse?sort=popularity (its nav "Trending" link) return the same arbitrary
+  // back-catalogue list every time. What the site shows as trending is the home
+  // page's "Latest Episode > Trending" tab, an ajax feed the theme fetches with
+  // Accept: application/json:
+  //   GET /ajax/home/items?tab=trending-updates&page=<n>&perPage=24
+  //     -> {html, page, has_prev, has_next}
+  // The html is the same .flw-item markup as the SSR list pages, so parseList
+  // handles it unchanged. perPage is capped server-side at 24.
+  async fetchHomeFeed(tab, page) {
+    var url = this.source.baseUrl + "/ajax/home/items?tab=" + tab +
+      "&page=" + page + "&perPage=24";
+    var h = this.headers;
+    h["Accept"] = "application/json";
+    h["X-Requested-With"] = "XMLHttpRequest";
+    var res = await this.client.get(url, h);
+    var data = JSON.parse(res.body);
+    return { html: data.html || "", hasNext: data.has_next === true };
+  }
+
   async getPopular(page) {
+    try {
+      var feed = await this.fetchHomeFeed("trending-updates", page);
+      var list = this.parseList(new Document(feed.html), feed.html);
+      if (list.length) return { list: list, hasNextPage: feed.hasNext };
+    } catch (e) {}
+    // Fall back to the catalogue list rather than leaving the tab empty.
     var p = await this.fetchPage("/most-popular?page=" + page);
-    var list = this.parseList(p.doc, p.html);
-    return { list: list, hasNextPage: this.hasNextPage(p.doc, list.length) };
+    var fallback = this.parseList(p.doc, p.html);
+    return { list: fallback, hasNextPage: this.hasNextPage(p.doc, fallback.length) };
   }
 
   async getLatestUpdates(page) {
