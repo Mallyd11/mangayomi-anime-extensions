@@ -14,7 +14,7 @@ const mangayomiSources = [
     "sourceCodeUrl":
       "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/reanime.js",
     "apiUrl": "https://reanime.cz",
-    "version": "0.5.9",
+    "version": "0.5.10",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -489,6 +489,11 @@ var VL_CACHE_TTL_MS = 5 * 60 * 1000;
 var _playlistHost = null;
 var DEFAULT_PLAYLIST_HOST = "http://localhost:8765";
 
+// Episodes whose file was already asked for ahead of time (anime|episode -> time), so opening
+// one episode after another does not repeat the work for the same next episode.
+var _prefetchedAt = {};
+var PREFETCH_MEMO_MS = 20 * 60 * 1000;
+
 class DefaultExtension extends MProvider {
   constructor() {
     super();
@@ -830,9 +835,11 @@ class DefaultExtension extends MProvider {
     const embeds = this.embedsFromFlix(flix);
     if (embeds.length === 0) return [];
 
-    // How many following episodes to start building while this one waits on its own build.
+    // How many following episodes to keep prepared. Every episode opened asks for the next one's
+    // file (a probe starts the host's build; one already built just answers), so after the first
+    // episode of a sitting the next is always ready by the time it is opened.
     const ahead = parseInt(this.getPreference("reanime_prefetch"), 10);
-    const prefetchCount = isNaN(ahead) ? 2 : ahead;
+    const prefetchCount = isNaN(ahead) ? 1 : ahead;
     this._whileBuilding = prefetchCount > 0 ? async () => this.prefetchNext(anilistId, epNum, prefetchCount) : null;
 
     let streams;
@@ -1195,10 +1202,11 @@ class DefaultExtension extends MProvider {
       const headers = { "Referer": EMBED_HOST + "/" };
       const dl = this.downloadUrl(html, masterUrl);
       const building = await this.isBuilding(dl, headers);
-      // While this episode builds there is idle time, so the ones after it are prepared as well
-      // (see prefetchNext) and their builds started once this one is done.
+      // The episodes after this one are prepared alongside (see prefetchNext) and their builds
+      // started once this one is done. While this episode itself builds that is idle time; when
+      // it was already built the preparation overlaps the rest of opening it.
       let prefetch = null;
-      if (building && this._whileBuilding) {
+      if (this._whileBuilding) {
         const run = this._whileBuilding;
         this._whileBuilding = null;
         prefetch = (async () => { try { return await run(); } catch (e) { return []; } })();
@@ -1274,15 +1282,18 @@ class DefaultExtension extends MProvider {
 
   // Prepare the episodes after this one so their files can be built ahead of being opened:
   // returns their download links, which directVariants probes (a probe is what starts a
-  // build) once the current episode's own build is done. Only runs while the current episode is
-  // itself waiting on its build (the time is free then). It costs the site's page, the embed
-  // and its token per episode; the host does the building. Failures just end the list - this is
-  // a courtesy, not part of playing.
+  // build; a file that is already built just answers) once the current episode's own build is
+  // done. It costs the site's page, the embed and its token per episode; the host does the
+  // building. An episode asked for in the last PREFETCH_MEMO_MS is skipped. Failures just end
+  // the list - this is a courtesy, not part of playing.
   async prefetchNext(anilistId, epNum, count) {
     const out = [];
     const n = parseInt(epNum, 10);
     if (isNaN(n) || !(count > 0)) return out;
+    const now = Date.now();
     for (let k = 1; k <= count; k++) {
+      const memo = anilistId + "|" + (n + k);
+      if (_prefetchedAt[memo] && now - _prefetchedAt[memo] < PREFETCH_MEMO_MS) continue;
       try {
         const res = await this.client.get(this.getBaseUrl() + "/api/flix/" + anilistId + "/" + (n + k), this.apiHeaders);
         if (res.statusCode !== 200 || !res.body) break; // no such episode
@@ -1293,6 +1304,7 @@ class DefaultExtension extends MProvider {
         const dec = await this.decryptEmbed(page.body);
         if (!dec) break;
         out.push({ dl: this.downloadUrl(page.body, dec.masterUrl), headers: { "Referer": EMBED_HOST + "/" } });
+        _prefetchedAt[memo] = now;
       } catch (e) { break; }
     }
     return out;
@@ -1783,9 +1795,9 @@ class DefaultExtension extends MProvider {
         listPreference: {
           title: "Prepare upcoming episodes",
           summary: "reanime builds each episode's file on request, which takes ~25 s the first time. " +
-            "While an episode waits for that, the next ones are started too so they open at once. " +
-            "Costs a few extra requests per episode.",
-          valueIndex: 2,
+            "Opening an episode also asks for the next one(s) to be built, so after the first episode " +
+            "the next opens at once. Costs a few extra requests per episode.",
+          valueIndex: 1,
           entries: ["Off", "Next episode", "Next 2 episodes"],
           entryValues: ["0", "1", "2"],
         },
