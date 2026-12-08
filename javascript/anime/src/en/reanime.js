@@ -14,7 +14,7 @@ const mangayomiSources = [
     "sourceCodeUrl":
       "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/reanime.js",
     "apiUrl": "https://reanime.cz",
-    "version": "0.5.7",
+    "version": "0.5.8",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -822,6 +822,25 @@ class DefaultExtension extends MProvider {
     // the servers the viewer ticked (see enabledServerIds), unless none of
     // them are present on this episode, in which case fall back to whatever
     // the site did offer rather than showing nothing.
+    const embeds = this.embedsFromFlix(flix);
+    if (embeds.length === 0) return [];
+
+    // How many following episodes to start building while this one waits on its own build.
+    const ahead = parseInt(this.getPreference("reanime_prefetch"), 10);
+    const prefetchCount = isNaN(ahead) ? 2 : ahead;
+    this._whileBuilding = prefetchCount > 0 ? async () => this.prefetchNext(anilistId, epNum, prefetchCount) : null;
+
+    let streams;
+    try { streams = await this.getVideoListDirect(embeds, audioPref); } finally { this._whileBuilding = null; }
+    if (streams.length === 0) return [];
+
+    _vlCache[cacheKey] = streams;
+    _vlCacheTs[cacheKey] = Date.now();
+    return streams;
+  }
+
+  // The embeds to resolve for an episode, from the site's /api/flix answer.
+  embedsFromFlix(flix) {
     const servers = (flix && flix.servers) || [];
     const wanted = this.enabledServerIds();
     const dedupe = (filterToWanted) => {
@@ -839,14 +858,7 @@ class DefaultExtension extends MProvider {
     };
     let embeds = dedupe(true);
     if (embeds.length === 0) embeds = dedupe(false);
-    if (embeds.length === 0) return [];
-
-    const streams = await this.getVideoListDirect(embeds, audioPref);
-    if (streams.length === 0) return [];
-
-    _vlCache[cacheKey] = streams;
-    _vlCacheTs[cacheKey] = Date.now();
-    return streams;
+    return embeds;
   }
 
   // Decrypt and build the stream client-side.  Ticked servers are resolved
@@ -890,6 +902,28 @@ class DefaultExtension extends MProvider {
     if (pageRes.statusCode !== 200 || !pageRes.body) return null;
     const html = pageRes.body;
 
+    const dec = await this.decryptEmbed(html);
+    if (!dec) return null;
+    const masterUrl = dec.masterUrl;
+    const pk = dec.pk;
+
+    // Ask for the direct file at once, in step with the slower playlist check below: it is what
+    // plays on the current CDN, and its build (see kickBuild) is the longest part of opening an
+    // episode, so the clock should start as early as possible.
+    const kick = this.kickBuild(html, masterUrl);
+    let variants = [];
+    try { variants = await this.buildVariants(masterUrl, pk, audioPref); } catch (e3) { variants = []; }
+    // The CDN moved its segments to a host that serves them only AES-encrypted (no raw .ts),
+    // which an EDL cannot play (see rawSegmentServed). The direct file needs no segments.
+    if (variants.length === 0) variants = await this.directVariants(await kick);
+    if (variants.length === 0) return null;
+    return { variants: variants, subtitles: this.parseSubtitles(html) };
+  }
+
+  // Embed page -> the decrypted playlist URL and the key that unlocks its playlists: key
+  // derivation from the page, the single-use token request, the WASM key schedule and the
+  // AES layer. null when the page does not have the expected fields.
+  async decryptEmbed(html) {
     const seed = this.matchOne(html, /obfuscation_seed:"([0-9a-f]+)"/);
     const wPayload = this.matchOne(html, /w_payload:"([A-Za-z0-9+/=]+)"/);
     const frag1B64 = this.matchOne(html, /kf_[0-9a-f]+:"([^"]+)"/);
@@ -940,14 +974,7 @@ class DefaultExtension extends MProvider {
     const aesKey = sha256(dk);
     const masterUrl = utf8Decode(aesCbcDecrypt(aesKey, b64ToBytes(ivB64), b64ToBytes(cipherB64))).trim();
     if (!/^https?:\/\//.test(masterUrl)) return null;
-
-    let variants = [];
-    try { variants = await this.buildVariants(masterUrl, pk, audioPref); } catch (e3) { variants = []; }
-    // The CDN moved its segments to a host that serves them only AES-encrypted (no raw .ts),
-    // which an EDL cannot play (see rawSegmentServed). The direct file needs no segments.
-    if (variants.length === 0) variants = await this.directVariants(html, masterUrl);
-    if (variants.length === 0) return null;
-    return { variants: variants, subtitles: this.parseSubtitles(html) };
+    return { masterUrl: masterUrl, pk: pk };
   }
 
   // Whether the segment a stream's EDL would start with is really served as raw MPEG-TS. The
@@ -962,24 +989,59 @@ class DefaultExtension extends MProvider {
     } catch (e) { return false; }
   }
 
-  // The direct download of the same video: one MKV with the picture, the Japanese and English
-  // audio and the embedded subtitles. Plays and seeks from a single file; the English track
-  // is picked in the player's audio menu (the segment route could preselect it).
-  async directVariants(html, masterUrl) {
+  // Start the direct file's build and report whether it is still going. The file is built on
+  // request (about 60x real time, so ~25 s for a 24 minute episode, and the host serves none of
+  // it before it is whole) and until then its link answers "202 building" with a little JSON,
+  // which the player cannot open: Windows sat buffering, iOS skipped to the next episode.
+  // Never rejects; null = no direct file for this embed.
+  async kickBuild(html, masterUrl) {
     try {
       const headers = { "Referer": EMBED_HOST + "/" };
       const dl = this.downloadUrl(html, masterUrl);
-      // The file is built on request: until then the link answers "202 building" with a little
-      // JSON, which the player cannot open (Windows sat buffering, iOS skipped to the next
-      // episode). Wait for it here so the player is only ever handed a file that is ready.
-      await this.waitUntilBuilt(dl, headers);
-      // originalUrl is what the app plays first and what the downloader checks for a file
-      // extension. It must open, so it is the same link; the extra query parameter (ignored by
-      // the gateway, checked on fetch9 and fetch10) only gives it a ".mkv" ending. The
-      // signed *.spacedl.top file the link redirects to was tried here and is not reliable
-      // to open directly (429 Too Many Requests). url stays the link as given.
-      return [{ url: dl, originalUrl: dl + "&x=.mkv", headers: headers }];
-    } catch (e) { return []; }
+      const building = await this.isBuilding(dl, headers);
+      // While this episode builds there is idle time, so the ones after it are prepared as well
+      // (see prefetchNext) and their builds started once this one is done.
+      let prefetch = null;
+      if (building && this._whileBuilding) {
+        const run = this._whileBuilding;
+        this._whileBuilding = null;
+        prefetch = (async () => { try { return await run(); } catch (e) { return []; } })();
+      }
+      return { dl: dl, headers: headers, building: building, prefetch: prefetch };
+    } catch (e) { return null; }
+  }
+
+  // One probe of the link, without following the redirect a ready file answers with. The
+  // request itself is what starts a build.
+  async isBuilding(dl, headers) {
+    try {
+      const c = new Client({ "useDartHttpClient": true, "followRedirects": false });
+      const res = await c.get(dl, Object.assign({}, headers, { "Range": "bytes=0-0" }));
+      return res.statusCode === 202;
+    } catch (e) { return false; }
+  }
+
+  // The direct download of the same video: one MKV with the picture, the Japanese and English
+  // audio and the embedded subtitles. Plays and seeks from a single file; the English track
+  // is picked in the player's audio menu (the segment route could preselect it).
+  async directVariants(kick) {
+    if (!kick) return [];
+    // Hand the player a file that is ready, never one still being built.
+    await this.waitUntilBuilt(kick);
+    // Now that this build is out of the way, start the next episodes' (prepared while waiting).
+    // Held back until here so the host is not building them at the same time as this one,
+    // which slowed this one by ~5 s when tried.
+    if (kick.prefetch) {
+      let queued = [];
+      try { queued = (await kick.prefetch) || []; } catch (e) {}
+      await Promise.all(queued.map((q) => this.isBuilding(q.dl, q.headers)));
+    }
+    // originalUrl is what the app plays first and what the downloader checks for a file
+    // extension. It must open, so it is the same link; the extra query parameter (ignored by
+    // the gateway, checked on fetch9 and fetch10) only gives it a ".mkv" ending. The
+    // signed *.spacedl.top file the link redirects to was tried here and is not reliable
+    // to open directly (429 Too Many Requests). url stays the link as given.
+    return [{ url: kick.dl, originalUrl: kick.dl + "&x=.mkv", headers: kick.headers }];
   }
 
   // The video's direct download link: a progressive MKV holding the video, every audio track
@@ -994,27 +1056,50 @@ class DefaultExtension extends MProvider {
     return origin + "/download/" + videoId + "?token=" + jwt;
   }
 
-  // Block until the gateway has finished building the download. A first request starts the
-  // build (about 60x real time, so ~25 s for a 24 minute episode) and answers 202; its
-  // "<link>/progress" companion is a server-sent-events stream that stays open and ends once
-  // the status is "ready". Reading it is therefore a wait with no timer needed. Each round
-  // re-asks the link itself (without following the redirect a ready file answers with), and
-  // gives up after a few rounds or ~30 s so a very long file cannot outlast the app's own
-  // 40 s limit for an extension call: the build carries on server side, so the next try finds
-  // it done.
-  async waitUntilBuilt(dl, headers) {
+  // Block until the gateway has finished building the download. "<link>/progress" is a
+  // server-sent-events stream that stays open and ends once the status is "ready", so reading
+  // it is a wait with no timer needed (the app's JavaScript has none). Each round re-asks the
+  // link itself, and it gives up after a few rounds or ~30 s so a very long file cannot
+  // outlast the app's own 40 s limit for an extension call: the build carries on server
+  // side, so the next try finds it done. The prefetch started in kickBuild runs alongside.
+  async waitUntilBuilt(kick) {
     const started = Date.now();
-    const progressUrl = dl.replace(/(\/download\/[0-9a-f-]+)\?/, "$1/progress?");
-    for (let round = 0; round < 3; round++) {
-      let building = false;
-      try {
-        const c = new Client({ "useDartHttpClient": true, "followRedirects": false });
-        const res = await c.get(dl, Object.assign({}, headers, { "Range": "bytes=0-0" }));
-        building = res.statusCode === 202;
-      } catch (e) { return; }
-      if (!building || Date.now() - started > 30000) return;
-      try { await this.client.get(progressUrl, headers); } catch (e) { return; }
+    const progressUrl = kick.dl.replace(/(\/download\/[0-9a-f-]+)\?/, "$1/progress?");
+    let building = kick.building;
+    for (let round = 0; round < 3 && building; round++) {
+      if (Date.now() - started > 30000) return;
+      await Promise.all([
+        (async () => { try { await this.client.get(progressUrl, kick.headers); } catch (e) {} })(),
+        round === 0 ? kick.prefetch : null,
+      ]);
+      building = await this.isBuilding(kick.dl, kick.headers);
     }
+  }
+
+  // Prepare the episodes after this one so their files can be built ahead of being opened:
+  // returns their download links, which directVariants probes (a probe is what starts a
+  // build) once the current episode's own build is done. Only runs while the current episode is
+  // itself waiting on its build (the time is free then). It costs the site's page, the embed
+  // and its token per episode; the host does the building. Failures just end the list - this is
+  // a courtesy, not part of playing.
+  async prefetchNext(anilistId, epNum, count) {
+    const out = [];
+    const n = parseInt(epNum, 10);
+    if (isNaN(n) || !(count > 0)) return out;
+    for (let k = 1; k <= count; k++) {
+      try {
+        const res = await this.client.get(this.getBaseUrl() + "/api/flix/" + anilistId + "/" + (n + k), this.apiHeaders);
+        if (res.statusCode !== 200 || !res.body) break; // no such episode
+        const embeds = this.embedsFromFlix(JSON.parse(res.body));
+        if (embeds.length === 0) break;
+        const page = await this.client.get(embeds[0].link, this.embedHeaders);
+        if (page.statusCode !== 200 || !page.body) break;
+        const dec = await this.decryptEmbed(page.body);
+        if (!dec) break;
+        out.push({ dl: this.downloadUrl(page.body, dec.masterUrl), headers: { "Referer": EMBED_HOST + "/" } });
+      } catch (e) { break; }
+    }
+    return out;
   }
 
   // ── HLS playlist decryption / rewrite ──────────────────────────────────────
@@ -1499,6 +1584,18 @@ class DefaultExtension extends MProvider {
           values: ["hd1"],
           entries: ["HD-1 (default)", "HD-2"],
           entryValues: ["hd1", "hd2"],
+        },
+      },
+      {
+        key: "reanime_prefetch",
+        listPreference: {
+          title: "Prepare upcoming episodes",
+          summary: "reanime builds each episode's file on request, which takes ~25 s the first time. " +
+            "While an episode waits for that, the next ones are started too so they open at once. " +
+            "Costs a few extra requests per episode.",
+          valueIndex: 2,
+          entries: ["Off", "Next episode", "Next 2 episodes"],
+          entryValues: ["0", "1", "2"],
         },
       },
       {
