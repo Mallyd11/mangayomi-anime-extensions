@@ -7,7 +7,7 @@ const mangayomiSources = [
     "iconUrl": "https://animeroute.site/brand/animeroute-logo.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.3.1",
+    "version": "0.3.2",
     "pkgPath": "anime/src/en/animeroute.js",
     "isManga": false,
     "isNsfw": false,
@@ -564,7 +564,11 @@ class DefaultExtension extends MProvider {
     // instead of returning a stream that can only spin.
     var blocked = await this._segmentBlocked(out[0]);
     if (blocked) return this._diag("MegaPlay", "its video host is rate-limiting this network (" + blocked + ")");
-    return this._applyDownloadAlias(this._applyQuality(out, qualityPref));
+    // Deliberately no download alias: the app's downloader fetches segments in parallel and
+    // MegaPlay's host answers that with a network-wide 429 (Cloudflare 1015), which then
+    // also stops normal playback. Leaving originalUrl without a .m3u8 ending keeps the
+    // downloader away from it.
+    return this._applyQuality(out, qualityPref);
   }
 
   // Returns "" when the first segment of the stream is reachable, else a short reason.
@@ -640,7 +644,7 @@ class DefaultExtension extends MProvider {
         key: "animeroute_pref_server",
         listPreference: {
           title: "Server",
-          summary: "Only the server you pick is contacted; if it has nothing for an episode the next one is tried. MegaPlay: up to 1080p HLS, downloadable (the site's VidPlay, Vidstream, Gogo and VidNest entries are all this same file). VidLink: 480p DASH, covers titles MegaPlay lacks, not downloadable. VidLink 1080p: direct MP4 files up to 1080p, experimental. All: every server in the picker, slowest to open.",
+          summary: "Only the server you pick is contacted; if it has nothing for an episode the next one is tried. MegaPlay: up to 1080p HLS, streaming only (the site's VidPlay, Vidstream, Gogo and VidNest entries are all this same file). VidLink: 480p DASH, covers titles MegaPlay lacks, not downloadable. VidLink 1080p: direct MP4 files up to 1080p, experimental. All: every server in the picker, slowest to open.",
           valueIndex: 0,
           entries: ["MegaPlay (1080p HLS)", "VidLink (480p DASH)", "VidLink 1080p (MP4, experimental)", "All servers"],
           entryValues: ["megaplay", "vidlink", "vidlink1080", "all"],
