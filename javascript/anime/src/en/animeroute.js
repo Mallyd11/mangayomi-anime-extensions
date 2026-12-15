@@ -7,7 +7,7 @@ const mangayomiSources = [
     "iconUrl": "https://animeroute.site/brand/animeroute-logo.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.2.1",
+    "version": "0.3.0",
     "pkgPath": "anime/src/en/animeroute.js",
     "isManga": false,
     "isNsfw": false,
@@ -444,41 +444,56 @@ class DefaultExtension extends MProvider {
   }
 
   // url: https://vidlink.pro/tv/{tmdbId}/{season}/{episode} (or /movie/{tmdbId})
-  async _extractVidlink(url, label) {
+  async _extractVidlink(url, label, mode) {
+    this._vlDbg = "start";
     try {
       var m = String(url).match(/vidlink\.pro\/(tv|movie)\/(\d+)(?:\/(\d+)\/(\d+))?/);
-      if (!m) return [];
+      if (!m) { this._vlDbg = "bad url"; return []; }
       var api = "https://vidlink.pro/api/b/" + m[1] + "/" + this._vlEnc(m[2]) +
                 (m[1] === "tv" ? "/" + m[3] + "/" + m[4] : "") + "?multiLang=0";
-      var res = await this.client.get(api, {
-        "User-Agent": this.ua, "Referer": String(url), "Accept": "application/json",
-        "X-Playback-Environment": "dash-hevc",
-      });
-      var st = JSON.parse(res.body).stream;
-      if (!st || !st.playlist) return [];
-      var u = String(st.playlist).match(/^(https?:\/\/[^/]+)(\/[^?#]*)(\?[^#]*)?/);
-      if (!u) return [];
-      var cookie = st.playlistHeaders && st.playlistHeaders.Cookie ? st.playlistHeaders.Cookie : "";
-      // The site wraps the CDN in its own proxy (surge.flooderrr.store/sacdn); the CDN cookie
-      // rides along base64url-encoded in `sc`. The proxy only answers a vidlink Referer/Origin.
-      var proxied = "https://surge.flooderrr.store/sacdn" + u[2] + "?host=" + encodeURIComponent(u[1]) +
-                    (cookie ? "&sc=" + this._b64urlEncode(this._bytesOf(unescape(encodeURIComponent(cookie)))) : "");
+      var hdr = { "User-Agent": this.ua, "Referer": String(url), "Accept": "application/json" };
+      // With this header the API answers with a DASH manifest; without it, plain MP4 files.
+      if (mode !== "mp4") hdr["X-Playback-Environment"] = "dash-hevc";
+      var res = await this.client.get(api, hdr);
+      var st;
+      try { st = JSON.parse(res.body).stream; } catch (e) { this._vlDbg = "api " + res.statusCode + " not json"; return []; }
+      if (!st) { this._vlDbg = "api " + res.statusCode + " no stream"; return []; }
       var subs = [];
       var caps = st.captions || [];
       for (var i = 0; i < caps.length; i++) {
         if (caps[i] && caps[i].url && (this.pref("animeroute_pref_allsubs") === true || /^english/i.test(caps[i].language || ""))) subs.push({ file: caps[i].url, label: caps[i].language || "Unknown" });
       }
+      var sh = { "User-Agent": this.ua };
+      if (mode === "mp4") {
+        // Direct signed MP4s, one per quality. The CDN has answered 428 to some requests, so
+        // this is offered as its own, experimental, server rather than as a default.
+        var q = st.qualities || {}, keys = Object.keys(q).sort(function (a, b) { return parseInt(b) - parseInt(a); });
+        var outq = [];
+        for (var k = 0; k < keys.length; k++) {
+          if (!q[keys[k]] || !q[keys[k]].url || q[keys[k]].type !== "mp4") continue;
+          outq.push({ url: q[keys[k]].url, originalUrl: q[keys[k]].url, quality: keys[k] + "p - VidLink MP4 " + label,
+                      headers: sh, subtitles: subs });
+        }
+        if (!outq.length) this._vlDbg = "api " + res.statusCode + " type " + st.type + " no mp4 qualities";
+        return outq;
+      }
+      if (!st.playlist) { this._vlDbg = "api " + res.statusCode + " type " + st.type + " no playlist"; return []; }
+      var u = String(st.playlist).match(/^(https?:\/\/[^/]+)(\/[^?#]*)(\?[^#]*)?/);
+      if (!u) { this._vlDbg = "bad playlist"; return []; }
+      var cookie = st.playlistHeaders && st.playlistHeaders.Cookie ? st.playlistHeaders.Cookie : "";
+      // The site wraps the CDN in its own proxy (surge.flooderrr.store/sacdn); the CDN cookie
+      // rides along base64url-encoded in `sc`. The proxy only answers a vidlink Referer/Origin.
+      var proxied = "https://surge.flooderrr.store/sacdn" + u[2] + "?host=" + encodeURIComponent(u[1]) +
+                    (cookie ? "&sc=" + this._b64urlEncode(this._bytesOf(unescape(encodeURIComponent(cookie)))) : "");
       subs.sort(function (a, b) { return (/^english/i.test(b.label) ? 1 : 0) - (/^english/i.test(a.label) ? 1 : 0); });
-      var h = (st.playbackMetadata && st.playbackMetadata.resolutions && st.playbackMetadata.resolutions.length)
-        ? "480p" : "480p";
       return [{
         url: proxied,
         originalUrl: proxied,
-        quality: h + " - VidLink " + label,
+        quality: "480p - VidLink " + label,
         headers: { "User-Agent": this.ua, "Referer": "https://vidlink.pro/", "Origin": "https://vidlink.pro" },
         subtitles: subs,
       }];
-    } catch (e) { return []; }
+    } catch (e) { this._vlDbg = "exception " + e; return []; }
   }
 
   async getVideoList(url) {
@@ -514,16 +529,19 @@ class DefaultExtension extends MProvider {
   async _resolveType(id, ep, title, type, serverPref, qualityPref) {
     var label = type === "sub" ? "Sub" : "Dub";
     var servers = await this._servers(id, ep, title, type);
-    var order = serverPref === "vidlink" ? ["vidlink", "megaplay"] : ["megaplay", "vidlink"];
+    var order = { megaplay: ["megaplay", "vidlink"], vidlink: ["vidlink", "megaplay"], vidlink1080: ["vidlink1080", "megaplay", "vidlink"],
+                  all: ["megaplay", "vidlink", "vidlink1080"] }[serverPref] || ["megaplay", "vidlink"];
     var both = serverPref === "all";
-    var out = [];
+    var out = [], notes = [];
     for (var oi = 0; oi < order.length; oi++) {
       if (out.length && !both) break;
-      var got = order[oi] === "megaplay"
-        ? await this._megaStreams(servers, label, qualityPref)
-        : await this._vidlinkStreams(servers, label);
-      out = out.concat(got);
+      var got;
+      if (order[oi] === "megaplay") got = await this._megaStreams(servers, label, qualityPref);
+      else got = await this._vidlinkStreams(servers, label, order[oi] === "vidlink1080" ? "mp4" : "dash");
+      for (var gi = 0; gi < got.length; gi++) (got[gi].quality.indexOf("⚠") === 0 ? notes : out).push(got[gi]);
     }
+    // Failure notes trail the playable streams so they never become the default.
+    out = out.concat(notes);
     return out;
   }
 
@@ -539,13 +557,23 @@ class DefaultExtension extends MProvider {
     this._seenSources = {};
     this._trackSubs = null;
     var out = await this._extractGetSourcesStreams(embed, embed.match(/\/(\d+)\//)[1], label, false);
+    if (!out.length) return this._diag("MegaPlay", this._dbg);
     return this._applyDownloadAlias(this._applyQuality(out, qualityPref));
   }
 
-  async _vidlinkStreams(servers, label) {
+  // A visible, unplayable entry that says why a server came back empty, so a failure on a
+  // phone (where there is no console) can be read straight off the quality picker.
+  _diag(name, why) {
+    if (this.pref("animeroute_pref_diag") === false) return [];
+    return [{ url: "https://animeroute.site/diagnostic", originalUrl: "https://animeroute.site/diagnostic",
+              quality: "⚠ " + name + " failed: " + (why || "no streams"), headers: {}, subtitles: [] }];
+  }
+
+  async _vidlinkStreams(servers, label, mode) {
     for (var i = 0; i < servers.length; i++) {
       if (servers[i] && /vidlink\.pro\/(tv|movie)\//.test(servers[i].url || "")) {
-        return await this._extractVidlink(servers[i].url, "[" + label + "]");
+        var got = await this._extractVidlink(servers[i].url, "[" + label + "]", mode);
+        return got.length ? got : this._diag(mode === "mp4" ? "VidLink 1080p" : "VidLink", this._vlDbg);
       }
     }
     return [];
@@ -584,10 +612,18 @@ class DefaultExtension extends MProvider {
         key: "animeroute_pref_server",
         listPreference: {
           title: "Server",
-          summary: "Only the server you pick is contacted, so a slow one cannot delay another. If it has nothing for an episode the other one is tried. MegaPlay: up to 1080p HLS, downloadable. VidLink: 480p DASH, covers titles MegaPlay lacks, not downloadable. Both: lists both in the picker (slower to open).",
+          summary: "Only the server you pick is contacted; if it has nothing for an episode the next one is tried. MegaPlay: up to 1080p HLS, downloadable (the site's VidPlay, Vidstream, Gogo and VidNest entries are all this same file). VidLink: 480p DASH, covers titles MegaPlay lacks, not downloadable. VidLink 1080p: direct MP4 files up to 1080p, experimental. All: every server in the picker, slowest to open.",
           valueIndex: 0,
-          entries: ["MegaPlay (1080p, fastest)", "VidLink (480p)", "Both"],
-          entryValues: ["megaplay", "vidlink", "all"],
+          entries: ["MegaPlay (1080p HLS)", "VidLink (480p DASH)", "VidLink 1080p (MP4, experimental)", "All servers"],
+          entryValues: ["megaplay", "vidlink", "vidlink1080", "all"],
+        },
+      },
+      {
+        key: "animeroute_pref_diag",
+        switchPreferenceCompat: {
+          title: "Show why a server failed",
+          summary: "Adds a greyed '⚠ MegaPlay failed: ...' line at the end of the quality picker when a server returns nothing. Useful for telling me what went wrong on a phone.",
+          value: true,
         },
       },
       {
@@ -1135,6 +1171,7 @@ class DefaultExtension extends MProvider {
   // Fetching the page first (with the site Referer) gives us the correct ID.
   async _extractGetSourcesStreams(embedUrl, streamId, audioLabel, isExtra) {
     var streams = [];
+    this._dbg = "start";
     try {
       var hostM = embedUrl.match(/^(https?:\/\/[^/]+)/);
       if (!hostM) return streams;
@@ -1145,16 +1182,18 @@ class DefaultExtension extends MProvider {
       try {
         var pageRes = await this.client.get(embedUrl, { "User-Agent": this.ua, "Referer": AR_BASE + "/" });
         var pageBody = pageRes.body || "";
+        this._dbg = "page " + pageRes.statusCode + " len " + pageBody.length;
         var pageIdM = pageBody.match(/data-id="(\d+)"/) || pageBody.match(/<title>File (\d+)/i);
         if (pageIdM) getSrcId = pageIdM[1];
-      } catch (e) {}
+      } catch (e) { this._dbg = "page error " + e; }
 
       var srcRes = await this.client.get(
         apiHost + "/stream/getSources?id=" + getSrcId,
         { "User-Agent": this.ua, "Referer": apiHost + "/", "X-Requested-With": "XMLHttpRequest", "Accept": "application/json" }
       );
       var srcData;
-      try { srcData = JSON.parse(srcRes.body); } catch (e) { return streams; }
+      try { srcData = JSON.parse(srcRes.body); } catch (e) { this._dbg = "getSources " + srcRes.statusCode + " not json"; return streams; }
+      this._dbg = "getSources " + srcRes.statusCode + " keys " + Object.keys(srcData).join(",");
       var m3u8 = "";
       if (srcData.sources) {
         if (typeof srcData.sources === "string") m3u8 = srcData.sources;
@@ -1163,7 +1202,7 @@ class DefaultExtension extends MProvider {
       }
       // September 2026: the sources array went away and `enc` took its place.
       if (!m3u8 && srcData.enc) m3u8 = this._decodeEncSources(srcData.enc);
-      if (!m3u8) return streams;
+      if (!m3u8) { this._dbg += " | no playlist decoded"; return streams; }
       // Dedupe before signing — a token carries a timestamp, so two signatures
       // of the same playlist never match.
       if (this._alreadyResolved(m3u8)) return streams; // another server, same file
@@ -1171,14 +1210,14 @@ class DefaultExtension extends MProvider {
       var hdrs = { "User-Agent": this.ua, "Referer": apiHost + "/" };
       var subtitles = await this._trackSubtitles(srcData.tracks, apiHost + "/");
       var variants = await this._resolveHlsVariants(m3u8, hdrs, isExtra);
-      if (variants === null) return streams; // CDN blocked (Cloudflare) — skip this server
+      if (variants === null) { this._dbg += " | master playlist blocked"; return streams; } // CDN blocked (Cloudflare) — skip this server
       var playlists = variants;
       if (!playlists.length) {
         playlists = [{ url: m3u8, label: "" }];
         playlists.wrapped = variants.wrapped;
       }
       this._emitStreams(streams, playlists, m3u8, audioLabel, hdrs, subtitles, apiHost + "/");
-    } catch (e) {}
+    } catch (e) { this._dbg = "exception " + e; }
     return streams;
   }
 
