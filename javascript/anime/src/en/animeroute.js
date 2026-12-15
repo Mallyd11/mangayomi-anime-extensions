@@ -7,7 +7,7 @@ const mangayomiSources = [
     "iconUrl": "https://animeroute.site/brand/animeroute-logo.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.1.0",
+    "version": "0.2.1",
     "pkgPath": "anime/src/en/animeroute.js",
     "isManga": false,
     "isNsfw": false,
@@ -38,6 +38,202 @@ var MEGAPLAY_CDN_SECRET = "MpCdnT0k3n!9f2K#xQ7vL5mR8wN1pY4s";
 var MEGAPLAY_TOKEN_TTL = 21600;
 var DEFAULT_PROXY = "http://localhost:8765";
 var AR_BASE = "https://animeroute.site";
+
+// VidLink encrypts the TMDB id in its API path with libsodium crypto_secretbox_easy
+// (XSalsa20-Poly1305, an all-zero nonce, a fixed key shipped inside its fu.wasm). The
+// message is the id as text + 4 zero bytes + a big-endian expiry (now + 120 s); the path
+// segment is base64url(nonce + box). QuickJS has neither WebAssembly nor libsodium, so the
+// cipher is the public-domain TweetNaCl code, checked byte-for-byte against the browser.
+var VL_KEY = "c75136c5668bbfe65a7ecad431a745db68b5f381555b38d8f6c699449cf11fcd";
+var VL_SECRETBOX = (function () {
+var sigma = new Uint8Array([101, 120, 112, 97, 110, 100, 32, 51, 50, 45, 98, 121, 116, 101, 32, 107]);
+var minusp = new Uint32Array([
+  5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 252
+]);
+function L32(x, c) { return (x << c) | (x >>> (32 - c)); }
+
+function ld32(x, i) {
+  var u = x[i+3] & 0xff;
+  u = (u<<8)|(x[i+2] & 0xff);
+  u = (u<<8)|(x[i+1] & 0xff);
+  return (u<<8)|(x[i+0] & 0xff);
+}
+
+function ld32(x, i) {
+  var u = x[i+3] & 0xff;
+  u = (u<<8)|(x[i+2] & 0xff);
+  u = (u<<8)|(x[i+1] & 0xff);
+  return (u<<8)|(x[i+0] & 0xff);
+}
+
+function st32(x, j, u) {
+  var i;
+  for (i = 0; i < 4; i++) { x[j+i] = u & 255; u >>>= 8; }
+}
+
+function core(out,inp,k,c,h) {
+  var w = new Uint32Array(16), x = new Uint32Array(16),
+      y = new Uint32Array(16), t = new Uint32Array(4);
+  var i, j, m;
+
+  for (i = 0; i < 4; i++) {
+    x[5*i] = ld32(c, 4*i);
+    x[1+i] = ld32(k, 4*i);
+    x[6+i] = ld32(inp, 4*i);
+    x[11+i] = ld32(k, 16+4*i);
+  }
+
+  for (i = 0; i < 16; i++) y[i] = x[i];
+
+  for (i = 0; i < 20; i++) {
+    for (j = 0; j < 4; j++) {
+      for (m = 0; m < 4; m++) t[m] = x[(5*j+4*m)%16];
+      t[1] ^= L32((t[0]+t[3])|0, 7);
+      t[2] ^= L32((t[1]+t[0])|0, 9);
+      t[3] ^= L32((t[2]+t[1])|0,13);
+      t[0] ^= L32((t[3]+t[2])|0,18);
+      for (m = 0; m < 4; m++) w[4*j+(j+m)%4] = t[m];
+    }
+    for (m = 0; m < 16; m++) x[m] = w[m];
+  }
+
+  if (h) {
+    for (i = 0; i < 16; i++) x[i] = (x[i] + y[i]) | 0;
+    for (i = 0; i < 4; i++) {
+      x[5*i] = (x[5*i] - ld32(c, 4*i)) | 0;
+      x[6+i] = (x[6+i] - ld32(inp, 4*i)) | 0;
+    }
+    for (i = 0; i < 4; i++) {
+      st32(out,4*i,x[5*i]);
+      st32(out,16+4*i,x[6+i]);
+    }
+  } else {
+    for (i = 0; i < 16; i++) st32(out, 4 * i, (x[i] + y[i]) | 0);
+  }
+}
+
+function crypto_core_salsa20(out,inp,k,c) {
+  core(out,inp,k,c,false);
+  return 0;
+}
+
+function crypto_core_hsalsa20(out,inp,k,c) {
+  core(out,inp,k,c,true);
+  return 0;
+}
+
+function crypto_stream_salsa20_xor(c,cpos,m,mpos,b,n,k) {
+  var z = new Uint8Array(16), x = new Uint8Array(64);
+  var u, i;
+  if (!b) return 0;
+  for (i = 0; i < 16; i++) z[i] = 0;
+  for (i = 0; i < 8; i++) z[i] = n[i];
+  while (b >= 64) {
+    crypto_core_salsa20(x,z,k,sigma);
+    for (i = 0; i < 64; i++) c[cpos+i] = (m?m[mpos+i]:0) ^ x[i];
+    u = 1;
+    for (i = 8; i < 16; i++) {
+      u = u + (z[i] & 0xff) | 0;
+      z[i] = u & 0xff;
+      u >>>= 8;
+    }
+    b -= 64;
+    cpos += 64;
+    if (m) mpos += 64;
+  }
+  if (b > 0) {
+    crypto_core_salsa20(x,z,k,sigma);
+    for (i = 0; i < b; i++) c[cpos+i] = (m?m[mpos+i]:0) ^ x[i];
+  }
+  return 0;
+}
+
+function crypto_stream_xor(c,cpos,m,mpos,d,n,k) {
+  var s = new Uint8Array(32);
+  crypto_core_hsalsa20(s,n,k,sigma);
+  return crypto_stream_salsa20_xor(c,cpos,m,mpos,d,n.subarray(16),s);
+}
+
+function add1305(h, c) {
+  var j, u = 0;
+  for (j = 0; j < 17; j++) {
+    u = (u + ((h[j] + c[j]) | 0)) | 0;
+    h[j] = u & 255;
+    u >>>= 8;
+  }
+}
+
+function crypto_onetimeauth(out, outpos, m, mpos, n, k) {
+  var s, i, j, u;
+  var x = new Uint32Array(17), r = new Uint32Array(17),
+      h = new Uint32Array(17), c = new Uint32Array(17),
+      g = new Uint32Array(17);
+  for (j = 0; j < 17; j++) r[j]=h[j]=0;
+  for (j = 0; j < 16; j++) r[j]=k[j];
+  r[3]&=15;
+  r[4]&=252;
+  r[7]&=15;
+  r[8]&=252;
+  r[11]&=15;
+  r[12]&=252;
+  r[15]&=15;
+
+  while (n > 0) {
+    for (j = 0; j < 17; j++) c[j] = 0;
+    for (j = 0; (j < 16) && (j < n); ++j) c[j] = m[mpos+j];
+    c[j] = 1;
+    mpos += j; n -= j;
+    add1305(h,c);
+    for (i = 0; i < 17; i++) {
+      x[i] = 0;
+      for (j = 0; j < 17; j++) x[i] = (x[i] + (h[j] * ((j <= i) ? r[i - j] : ((320 * r[i + 17 - j])|0))) | 0) | 0;
+    }
+    for (i = 0; i < 17; i++) h[i] = x[i];
+    u = 0;
+    for (j = 0; j < 16; j++) {
+      u = (u + h[j]) | 0;
+      h[j] = u & 255;
+      u >>>= 8;
+    }
+    u = (u + h[16]) | 0; h[16] = u & 3;
+    u = (5 * (u >>> 2)) | 0;
+    for (j = 0; j < 16; j++) {
+      u = (u + h[j]) | 0;
+      h[j] = u & 255;
+      u >>>= 8;
+    }
+    u = (u + h[16]) | 0; h[16] = u;
+  }
+
+  for (j = 0; j < 17; j++) g[j] = h[j];
+  add1305(h,minusp);
+  s = (-(h[16] >>> 7) | 0);
+  for (j = 0; j < 17; j++) h[j] ^= s & (g[j] ^ h[j]);
+
+  for (j = 0; j < 16; j++) c[j] = k[j + 16];
+  c[16] = 0;
+  add1305(h,c);
+  for (j = 0; j < 16; j++) out[outpos+j] = h[j];
+  return 0;
+}
+
+function crypto_secretbox(c,m,d,n,k) {
+  var i;
+  if (d < 32) return -1;
+  crypto_stream_xor(c,0,m,0,d,n,k);
+  crypto_onetimeauth(c, 16, c, 32, d - 32, c);
+  for (i = 0; i < 16; i++) c[i] = 0;
+  return 0;
+}
+
+  return function (msg, nonce, key) {
+    var m = new Uint8Array(32 + msg.length);
+    m.set(msg, 32);
+    var c = new Uint8Array(m.length);
+    crypto_secretbox(c, m, m.length, nonce, key);
+    return c.subarray(16);
+  };
+})();
 
 class DefaultExtension extends MProvider {
   constructor() {
@@ -230,6 +426,61 @@ class DefaultExtension extends MProvider {
     return hit.concat(rest);
   }
 
+  // ── VidLink (DASH, 480p HEVC) ──────────────────────────────────────────────
+
+  _vlEnc(id) {
+    var str = String(id), m = [];
+    for (var i = 0; i < str.length; i++) m.push(str.charCodeAt(i) & 0xff);
+    m.push(0, 0, 0, 0);
+    var t = Math.floor(Date.now() / 1000) + 120;
+    m.push((t >>> 24) & 255, (t >>> 16) & 255, (t >>> 8) & 255, t & 255);
+    var key = [];
+    for (var k = 0; k < 64; k += 2) key.push(parseInt(VL_KEY.substr(k, 2), 16));
+    var box = VL_SECRETBOX(Uint8Array.from(m), new Uint8Array(24), Uint8Array.from(key));
+    var all = [];
+    for (var n = 0; n < 24; n++) all.push(0);
+    for (var b = 0; b < box.length; b++) all.push(box[b]);
+    return this._b64urlEncode(all);
+  }
+
+  // url: https://vidlink.pro/tv/{tmdbId}/{season}/{episode} (or /movie/{tmdbId})
+  async _extractVidlink(url, label) {
+    try {
+      var m = String(url).match(/vidlink\.pro\/(tv|movie)\/(\d+)(?:\/(\d+)\/(\d+))?/);
+      if (!m) return [];
+      var api = "https://vidlink.pro/api/b/" + m[1] + "/" + this._vlEnc(m[2]) +
+                (m[1] === "tv" ? "/" + m[3] + "/" + m[4] : "") + "?multiLang=0";
+      var res = await this.client.get(api, {
+        "User-Agent": this.ua, "Referer": String(url), "Accept": "application/json",
+        "X-Playback-Environment": "dash-hevc",
+      });
+      var st = JSON.parse(res.body).stream;
+      if (!st || !st.playlist) return [];
+      var u = String(st.playlist).match(/^(https?:\/\/[^/]+)(\/[^?#]*)(\?[^#]*)?/);
+      if (!u) return [];
+      var cookie = st.playlistHeaders && st.playlistHeaders.Cookie ? st.playlistHeaders.Cookie : "";
+      // The site wraps the CDN in its own proxy (surge.flooderrr.store/sacdn); the CDN cookie
+      // rides along base64url-encoded in `sc`. The proxy only answers a vidlink Referer/Origin.
+      var proxied = "https://surge.flooderrr.store/sacdn" + u[2] + "?host=" + encodeURIComponent(u[1]) +
+                    (cookie ? "&sc=" + this._b64urlEncode(this._bytesOf(unescape(encodeURIComponent(cookie)))) : "");
+      var subs = [];
+      var caps = st.captions || [];
+      for (var i = 0; i < caps.length; i++) {
+        if (caps[i] && caps[i].url && (this.pref("animeroute_pref_allsubs") === true || /^english/i.test(caps[i].language || ""))) subs.push({ file: caps[i].url, label: caps[i].language || "Unknown" });
+      }
+      subs.sort(function (a, b) { return (/^english/i.test(b.label) ? 1 : 0) - (/^english/i.test(a.label) ? 1 : 0); });
+      var h = (st.playbackMetadata && st.playbackMetadata.resolutions && st.playbackMetadata.resolutions.length)
+        ? "480p" : "480p";
+      return [{
+        url: proxied,
+        originalUrl: proxied,
+        quality: h + " - VidLink " + label,
+        headers: { "User-Agent": this.ua, "Referer": "https://vidlink.pro/", "Origin": "https://vidlink.pro" },
+        subtitles: subs,
+      }];
+    } catch (e) { return []; }
+  }
+
   async getVideoList(url) {
     var parts = String(url).split("||");
     var id = parseInt(parts[0], 10);
@@ -239,33 +490,65 @@ class DefaultExtension extends MProvider {
 
     var audioPref = this.pref("animeroute_pref_audio") || "sub_dub";
     var qualityPref = this.pref("animeroute_pref_quality") || "auto";
+    var serverPref = this.pref("animeroute_pref_server") || "megaplay";
 
     var types = [];
     if (audioPref !== "dub") types.push("sub");
     if (audioPref !== "sub") types.push("dub");
 
+    // Sub and Dub resolve side by side, each on its own instance because the duplicate
+    // and subtitle caches the stream helpers keep are per-track state.
+    var self = this;
+    var results = await Promise.all(types.map(function (type) {
+      return (new DefaultExtension())._resolveType(id, ep, title, type, serverPref, qualityPref);
+    }));
     var byType = { sub: [], dub: [] };
-    for (var ti = 0; ti < types.length; ti++) {
-      var type = types[ti];
-      var label = type === "sub" ? "Sub" : "Dub";
-      var servers = await this._servers(id, ep, title, type);
-      // vidtube.site and megaplay.buzz serve the same file (same data-id), and the CDN
-      // only accepts the megaplay.buzz Referer, so resolve through megaplay for both.
-      var embed = "";
-      for (var si = 0; si < servers.length && !embed; si++) {
-        var m = servers[si] && servers[si].url ? String(servers[si].url).match(/\/stream\/s-(\d+)\/(\d+)\/(sub|dub)/) : null;
-        if (m && /(vidtube\.site|megaplay\.buzz)\//.test(servers[si].url)) embed = "https://megaplay.buzz/stream/s-" + m[1] + "/" + m[2] + "/" + m[3];
-      }
-      this._seenSources = {};
-      this._trackSubs = null;
-      var out = embed ? await this._extractGetSourcesStreams(embed, embed.match(/\/(\d+)\//)[1], label, false) : [];
-      byType[type] = this._applyQuality(out, qualityPref);
-    }
+    for (var i = 0; i < types.length; i++) byType[types[i]] = results[i];
 
-    var ordered;
-    if (audioPref === "dub_sub") ordered = byType.dub.concat(byType.sub);
-    else ordered = byType.sub.concat(byType.dub);
-    return this._applyDownloadAlias(ordered);
+    if (audioPref === "dub_sub") return byType.dub.concat(byType.sub);
+    return byType.sub.concat(byType.dub);
+  }
+
+  // One audio track. Only the chosen server is asked; the other is tried only when the
+  // chosen one has nothing, so a slow server never holds up a working one.
+  async _resolveType(id, ep, title, type, serverPref, qualityPref) {
+    var label = type === "sub" ? "Sub" : "Dub";
+    var servers = await this._servers(id, ep, title, type);
+    var order = serverPref === "vidlink" ? ["vidlink", "megaplay"] : ["megaplay", "vidlink"];
+    var both = serverPref === "all";
+    var out = [];
+    for (var oi = 0; oi < order.length; oi++) {
+      if (out.length && !both) break;
+      var got = order[oi] === "megaplay"
+        ? await this._megaStreams(servers, label, qualityPref)
+        : await this._vidlinkStreams(servers, label);
+      out = out.concat(got);
+    }
+    return out;
+  }
+
+  async _megaStreams(servers, label, qualityPref) {
+    // vidtube.site and megaplay.buzz serve the same file (same data-id), and the CDN
+    // only accepts the megaplay.buzz Referer, so resolve through megaplay for both.
+    var embed = "";
+    for (var si = 0; si < servers.length && !embed; si++) {
+      var m = servers[si] && servers[si].url ? String(servers[si].url).match(/\/stream\/s-(\d+)\/(\d+)\/(sub|dub)/) : null;
+      if (m && /(vidtube\.site|megaplay\.buzz)\//.test(servers[si].url)) embed = "https://megaplay.buzz/stream/s-" + m[1] + "/" + m[2] + "/" + m[3];
+    }
+    if (!embed) return [];
+    this._seenSources = {};
+    this._trackSubs = null;
+    var out = await this._extractGetSourcesStreams(embed, embed.match(/\/(\d+)\//)[1], label, false);
+    return this._applyDownloadAlias(this._applyQuality(out, qualityPref));
+  }
+
+  async _vidlinkStreams(servers, label) {
+    for (var i = 0; i < servers.length; i++) {
+      if (servers[i] && /vidlink\.pro\/(tv|movie)\//.test(servers[i].url || "")) {
+        return await this._extractVidlink(servers[i].url, "[" + label + "]");
+      }
+    }
+    return [];
   }
 
   getFilterList() {
@@ -295,6 +578,24 @@ class DefaultExtension extends MProvider {
           valueIndex: 0,
           entries: ["English", "Romaji", "Native"],
           entryValues: ["english", "romaji", "native"],
+        },
+      },
+      {
+        key: "animeroute_pref_server",
+        listPreference: {
+          title: "Server",
+          summary: "Only the server you pick is contacted, so a slow one cannot delay another. If it has nothing for an episode the other one is tried. MegaPlay: up to 1080p HLS, downloadable. VidLink: 480p DASH, covers titles MegaPlay lacks, not downloadable. Both: lists both in the picker (slower to open).",
+          valueIndex: 0,
+          entries: ["MegaPlay (1080p, fastest)", "VidLink (480p)", "Both"],
+          entryValues: ["megaplay", "vidlink", "all"],
+        },
+      },
+      {
+        key: "animeroute_pref_allsubs",
+        switchPreferenceCompat: {
+          title: "All subtitle languages",
+          summary: "Off: English tracks only (opens faster). On: every language the server offers.",
+          value: false,
         },
       },
       {
@@ -754,18 +1055,27 @@ class DefaultExtension extends MProvider {
   // convert VTT→SRT so libmpv handles the timestamps correctly, return inline text.
   async _inlineSubtitles(tracks, referer) {
     if (!Array.isArray(tracks)) return [];
-    var subtitles = [];
+    var all = this.pref("animeroute_pref_allsubs") === true;
+    var wanted = [];
     for (var t = 0; t < tracks.length; t++) {
       var track = tracks[t];
       if (!track || !track.file || track.kind === "thumbnails") continue;
-      try {
-        var res = await this.client.get(track.file, { "User-Agent": this.ua, "Referer": referer });
-        var body = (res.body || "").replace(/^\s+/, "");
-        if (body.indexOf("WEBVTT") !== 0) continue;
-        subtitles.push({ file: this._vttToSrt(body), label: track.label || "Unknown" });
-      } catch (e) {}
+      if (!all && !/^english/i.test(track.label || "")) continue;
+      wanted.push(track);
+      if (!all && wanted.length >= 2) break;
     }
-    return subtitles;
+    // The subtitle host wants the embed's Referer and an entry cannot carry headers,
+    // so the text is fetched here (all tracks at once) and handed over inline.
+    var self = this;
+    var got = await Promise.all(wanted.map(async function (track) {
+      try {
+        var res = await self.client.get(track.file, { "User-Agent": self.ua, "Referer": referer });
+        var body = (res.body || "").replace(/^\s+/, "");
+        if (body.indexOf("WEBVTT") !== 0) return null;
+        return { file: self._vttToSrt(body), label: track.label || "Unknown" };
+      } catch (e) { return null; }
+    }));
+    return got.filter(function (x) { return !!x; });
   }
 
   // Subtitles for one audio track, downloaded once. The alternate servers carry
@@ -1110,7 +1420,9 @@ class DefaultExtension extends MProvider {
         return this._markWrapped(variants);
       }
 
-      return await this._preparePlaylists(variants, headers, isExtra);
+      // The variant URLs come straight from the master body; fetching each one only to
+      // look for ad segments cost a round trip per quality for nothing the player needs.
+      return variants;
     } catch (e) {}
     return null; // network/parse error
   }
