@@ -82,5 +82,9 @@
     "Hanime": {
         "downloads": "?",
         "subDub": "Sub Only"
+    },
+    "AnimeRoute": {
+        "downloads": "Yes",
+        "subDub": "Sub+Dub"
     }
 }
