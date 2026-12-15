@@ -28,9 +28,9 @@
     "anime": {
         "AnimeRoute": {
             "name": "AnimeRoute",
-            "version": "0.3.0",
+            "version": "0.3.1",
             "langs": "en",
-            "lastUpd": 1797354680.417314
+            "lastUpd": 1797355361.653792
         },
         "AllWish": {
             "name": "AllWish",

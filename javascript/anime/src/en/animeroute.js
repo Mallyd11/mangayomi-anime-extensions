@@ -7,7 +7,7 @@ const mangayomiSources = [
     "iconUrl": "https://animeroute.site/brand/animeroute-logo.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.3.0",
+    "version": "0.3.1",
     "pkgPath": "anime/src/en/animeroute.js",
     "isManga": false,
     "isNsfw": false,
@@ -558,7 +558,35 @@ class DefaultExtension extends MProvider {
     this._trackSubs = null;
     var out = await this._extractGetSourcesStreams(embed, embed.match(/\/(\d+)\//)[1], label, false);
     if (!out.length) return this._diag("MegaPlay", this._dbg);
+    // MegaPlay's segment host sits behind a Cloudflare rate limit that answers 429 to a whole
+    // network once it trips (seen on a home IP while a phone on mobile data played fine). The
+    // playlists load either way, so check one segment and hand over to the next server
+    // instead of returning a stream that can only spin.
+    var blocked = await this._segmentBlocked(out[0]);
+    if (blocked) return this._diag("MegaPlay", "its video host is rate-limiting this network (" + blocked + ")");
     return this._applyDownloadAlias(this._applyQuality(out, qualityPref));
+  }
+
+  // Returns "" when the first segment of the stream is reachable, else a short reason.
+  async _segmentBlocked(stream) {
+    try {
+      var pl = await this.client.get(stream.url, stream.headers || {});
+      var lines = String(pl.body || "").split("\n");
+      var seg = "";
+      for (var i = 0; i < lines.length; i++) {
+        var ln = lines[i].trim();
+        if (ln && ln.charAt(0) !== "#") { seg = ln; break; }
+      }
+      if (!seg) return "";
+      if (seg.indexOf("http") !== 0) seg = stream.url.substring(0, stream.url.lastIndexOf("/") + 1) + seg;
+      var h = {};
+      var src = stream.headers || {};
+      for (var k in src) h[k] = src[k];
+      h["Range"] = "bytes=0-0";
+      var r = await this.client.get(seg, h);
+      if (r.statusCode === 429 || r.statusCode === 403 || r.statusCode === 1015) return "HTTP " + r.statusCode;
+    } catch (e) {}
+    return "";
   }
 
   // A visible, unplayable entry that says why a server came back empty, so a failure on a
