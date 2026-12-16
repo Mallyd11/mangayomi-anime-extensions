@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.2.1",
+    "version": "6.2.2",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -209,6 +209,31 @@ class DefaultExtension extends MProvider {
         }
       }
       variants.sort(function(a, b) { return (parseInt(b.quality) || 0) - (parseInt(a.quality) || 0); });
+
+      // Newer shows (Blue Box S2) deliver the sound as a separate rendition:
+      //   #EXT-X-MEDIA:TYPE=AUDIO,...,DEFAULT=YES,URI="https://.../audio/ja/index.m3u8"
+      // and the video variants carry no audio at all, so a variant URL played on
+      // its own is a silent video. Collect those renditions (default first) so the
+      // caller can hand them to the app as external `audios`.
+      var wantGroup = body.match(/#EXT-X-STREAM-INF:[^\n]*AUDIO="([^"]+)"/i);
+      wantGroup = wantGroup ? wantGroup[1] : "";
+      var def = [], rest = [];
+      for (var k = 0; k < lines.length; k++) {
+        var ml = lines[k].trim();
+        if (!/^#EXT-X-MEDIA:/i.test(ml) || !/TYPE=AUDIO/i.test(ml)) continue;
+        var uriM = ml.match(/URI="([^"]+)"/i);
+        if (!uriM) continue; // no URI = audio is muxed into the variant
+        var grp = ml.match(/GROUP-ID="([^"]*)"/i);
+        if (wantGroup && grp && grp[1] !== wantGroup) continue;
+        var nm = ml.match(/NAME="([^"]*)"/i);
+        var lg = ml.match(/LANGUAGE="([^"]*)"/i);
+        var entry = {
+          file: uriM[1].indexOf("http") === 0 ? uriM[1] : base + uriM[1],
+          label: (nm && nm[1]) || (lg && lg[1]) || ("Audio " + (def.length + rest.length + 1)),
+        };
+        if (/DEFAULT=YES/i.test(ml)) def.push(entry); else rest.push(entry);
+      }
+      variants.audios = def.concat(rest);
       return variants;
     } catch (e) { return []; }
   }
@@ -508,9 +533,19 @@ class DefaultExtension extends MProvider {
             if (provider === "megaplay" && (s.isM3U8 || streamUrl.indexOf(".m3u8") >= 0) && (!s.quality || s.quality === "auto")) {
               var variants = await self.resolveMasterPlaylist(streamUrl, streamHeaders);
               if (variants.length > 0) {
+                var vAudios = variants.audios || [];
                 for (var vi = 0; vi < variants.length; vi++) {
-                  streams.push({ url: variants[vi].url, originalUrl: streamUrl,
+                  var vs = { url: variants[vi].url, originalUrl: streamUrl,
                     quality: label(variants[vi].quality + " [" + type.toUpperCase() + " · mega]"),
+                    headers: streamHeaders, subtitles: subtitles };
+                  if (vAudios.length) vs.audios = vAudios;
+                  streams.push(vs);
+                }
+                // Separate-audio shows: keep the master as a last entry for any
+                // build that ignores `audios` (ffmpeg pairs video and audio itself).
+                if (vAudios.length) {
+                  streams.push({ url: streamUrl, originalUrl: streamUrl,
+                    quality: label("Auto [" + type.toUpperCase() + " · mega]"),
                     headers: streamHeaders, subtitles: subtitles });
                 }
                 continue;

@@ -26,6 +26,12 @@
         }
     },
     "anime": {
+        "Miruro": {
+            "name": "Miruro",
+            "version": "6.2.2",
+            "langs": "en",
+            "lastUpd": 1797441970.682033
+        },
         "AnimeRoute": {
             "name": "AnimeRoute",
             "version": "0.3.3",
@@ -55,12 +61,6 @@
             "version": "0.5.10",
             "langs": "en",
             "lastUpd": 1796757849.83053
-        },
-        "Miruro": {
-            "name": "Miruro",
-            "version": "6.2.1",
-            "langs": "en",
-            "lastUpd": 1796652853.265729
         },
         "Hanime": {
             "name": "Hanime",
