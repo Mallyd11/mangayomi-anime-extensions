@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.2.2",
+    "version": "6.2.3",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -533,19 +533,24 @@ class DefaultExtension extends MProvider {
             if (provider === "megaplay" && (s.isM3U8 || streamUrl.indexOf(".m3u8") >= 0) && (!s.quality || s.quality === "auto")) {
               var variants = await self.resolveMasterPlaylist(streamUrl, streamHeaders);
               if (variants.length > 0) {
-                var vAudios = variants.audios || [];
-                for (var vi = 0; vi < variants.length; vi++) {
-                  var vs = { url: variants[vi].url, originalUrl: streamUrl,
-                    quality: label(variants[vi].quality + " [" + type.toUpperCase() + " · mega]"),
-                    headers: streamHeaders, subtitles: subtitles };
-                  if (vAudios.length) vs.audios = vAudios;
-                  streams.push(vs);
-                }
-                // Separate-audio shows: keep the master as a last entry for any
-                // build that ignores `audios` (ffmpeg pairs video and audio itself).
-                if (vAudios.length) {
+                if (variants.audios && variants.audios.length) {
+                  // Separate-audio show (Blue Box S2): hand over the MASTER, not
+                  // per-quality variants. Variants are silent, and attaching the
+                  // rendition as external `audios` breaks Sub<->Dub: the app
+                  // re-applies the last chosen audio track on every stream switch,
+                  // so the first entry's Japanese file would be re-applied over the
+                  // dub, and the external track kept playing after the episode was
+                  // closed. In a master the audio is mpv's own track id 1, which
+                  // is "this stream's language" in both the sub and the dub master.
+                  // mpv picks the best variant by itself.
                   streams.push({ url: streamUrl, originalUrl: streamUrl,
                     quality: label("Auto [" + type.toUpperCase() + " · mega]"),
+                    headers: streamHeaders, subtitles: subtitles });
+                  continue;
+                }
+                for (var vi = 0; vi < variants.length; vi++) {
+                  streams.push({ url: variants[vi].url, originalUrl: streamUrl,
+                    quality: label(variants[vi].quality + " [" + type.toUpperCase() + " · mega]"),
                     headers: streamHeaders, subtitles: subtitles });
                 }
                 continue;
