@@ -7,7 +7,7 @@ const mangayomiSources = [
     "iconUrl": "https://animeroute.site/brand/animeroute-logo.png",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.3.2",
+    "version": "0.3.3",
     "pkgPath": "anime/src/en/animeroute.js",
     "isManga": false,
     "isNsfw": false,
@@ -564,11 +564,22 @@ class DefaultExtension extends MProvider {
     // instead of returning a stream that can only spin.
     var blocked = await this._segmentBlocked(out[0]);
     if (blocked) return this._diag("MegaPlay", "its video host is rate-limiting this network (" + blocked + ")");
-    // Deliberately no download alias: the app's downloader fetches segments in parallel and
-    // MegaPlay's host answers that with a network-wide 429 (Cloudflare 1015), which then
-    // also stops normal playback. Leaving originalUrl without a .m3u8 ending keeps the
-    // downloader away from it.
-    return this._applyQuality(out, qualityPref);
+    return this._keepDownloaderAway(this._applyQuality(out, qualityPref));
+  }
+
+  // The app's downloader takes any entry whose `url` OR `originalUrl` ends in .m3u8/.m3u, then
+  // fetches segments in parallel. MegaPlay's host answers that burst with a network-wide 429
+  // (Cloudflare 1015) that also stops normal playback, so these entries must never match.
+  // A throwaway query parameter moves the ending; the CDN ignores it. originalUrl mirrors url
+  // (it is what the very first player open uses, so it has to be playable too).
+  _keepDownloaderAway(streams) {
+    for (var i = 0; i < streams.length; i++) {
+      var u = streams[i].url;
+      if (/\.(m3u8|m3u)$/i.test(u)) u = u + (u.indexOf("?") >= 0 ? "&" : "?") + "nodl=1";
+      streams[i].url = u;
+      streams[i].originalUrl = u;
+    }
+    return streams;
   }
 
   // Returns "" when the first segment of the stream is reachable, else a short reason.
