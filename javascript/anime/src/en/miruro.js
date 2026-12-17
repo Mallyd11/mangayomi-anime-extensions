@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.3.1",
+    "version": "6.3.2",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -50,7 +50,7 @@ class DefaultExtension extends MProvider {
     return new SharedPreferences().get(key);
   }
 
-  // â”€â”€ AniList GraphQL â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── AniList GraphQL ────────────────────────────────────────────────────────
 
   async anilist(query, vars) {
     try {
@@ -79,7 +79,7 @@ class DefaultExtension extends MProvider {
     };
   }
 
-  // â”€â”€ Browse â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Browse ─────────────────────────────────────────────────────────────────
 
   async getPopular(page) {
     try {
@@ -146,7 +146,7 @@ class DefaultExtension extends MProvider {
     } catch (e) { return { list: [], hasNextPage: false }; }
   }
 
-  // â”€â”€ Detail â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Detail ─────────────────────────────────────────────────────────────────
 
   async getDetail(url) {
     var id = parseInt(url, 10);
@@ -198,7 +198,7 @@ class DefaultExtension extends MProvider {
     };
   }
 
-  // â”€â”€ HLS playlist resolver â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── HLS playlist resolver ──────────────────────────────────────────────────
 
   async resolveMasterPlaylist(masterUrl, headers) {
     try {
@@ -250,7 +250,7 @@ class DefaultExtension extends MProvider {
     } catch (e) { return []; }
   }
 
-  // â”€â”€ miruro.to catalog API (NOT wired up: Cloudflare 403s the app's client) â”€â”€
+  // ── miruro.to catalog API (NOT wired up: Cloudflare 403s the app's client) ──
   //
   // Kept for reference. As of 2026-12-07 www.miruro.to/api/v1 answers the app's
   // HTTP client with a Cloudflare "Attention Required" block page, though a real
@@ -440,7 +440,7 @@ class DefaultExtension extends MProvider {
             for (var hk in sh) hdr[hk] = sh[hk];
             out.push({
               url: st[0].url, originalUrl: st[0].url,
-              quality: label(sv.server + " [" + type.toUpperCase() + " Â· " + nice[pv.provider] + "]"),
+              quality: label(sv.server + " [" + type.toUpperCase() + " · " + nice[pv.provider] + "]"),
               headers: hdr, subtitles: subs,
             });
           }
@@ -450,7 +450,7 @@ class DefaultExtension extends MProvider {
     return out;
   }
 
-  // â”€â”€ Video list â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Video list ─────────────────────────────────────────────────────────────
 
   async getVideoList(url) {
     if (!url || url === "n/a") return [];
@@ -481,7 +481,7 @@ class DefaultExtension extends MProvider {
     // Which upstream servers to query, from the "Servers" multi-select.
     // Order here is fixed regardless of selection order: megaplay first, so its
     // entries head the list and keep auto-play + the default subtitle track.
-    // megaplay and animegg are the only two that work â€” see getSourcePreferences.
+    // megaplay and animegg are the only two that work — see getSourcePreferences.
     var enabled = this.pref("miruro_servers");
     if (!enabled || !enabled.length) enabled = ["megaplay"];
     var providers = [];
@@ -521,7 +521,6 @@ class DefaultExtension extends MProvider {
           if (!typeData || !Array.isArray(typeData.sources)) continue;
 
           var typeHdrs = typeData.headers || {};
-          var tag = typeData.merged ? "SUB Â· DUB" : type.toUpperCase();
 
           var subtitles = [];
           var tracks = typeData.subtitles || typeData.tracks || [];
@@ -544,6 +543,8 @@ class DefaultExtension extends MProvider {
             var s = sources[si];
             var streamUrl = s.url || s.file;
             if (!streamUrl) continue;
+            var tag = s.merged ? "SUB · DUB" : type.toUpperCase();
+            var srcName = s.tag || "mega";
 
             // Stream headers must come from the API where it supplies them: animegg's
             // CDN returns HTTP 500 for any Referer other than https://www.animegg.org/.
@@ -570,13 +571,13 @@ class DefaultExtension extends MProvider {
                   // is "this stream's language" in both the sub and the dub master.
                   // mpv picks the best variant by itself.
                   streams.push({ url: streamUrl, originalUrl: streamUrl,
-                    quality: label("Auto [" + tag + " Â· mega]"),
+                    quality: label("Auto [" + tag + " · " + srcName + "]"),
                     headers: streamHeaders, subtitles: subtitles });
                   continue;
                 }
                 for (var vi = 0; vi < variants.length; vi++) {
                   streams.push({ url: variants[vi].url, originalUrl: streamUrl,
-                    quality: label(variants[vi].quality + " [" + tag + " Â· mega]"),
+                    quality: label(variants[vi].quality + " [" + tag + " · " + srcName + "]"),
                     headers: streamHeaders, subtitles: subtitles });
                 }
                 continue;
@@ -585,7 +586,7 @@ class DefaultExtension extends MProvider {
             var qual = s.quality || "auto";
             if (qual !== "auto" && /^\d+$/.test(qual)) qual += "p";
             streams.push({ url: streamUrl, originalUrl: streamUrl,
-              quality: label(qual + " [" + tag + " Â· " + provider + "]"),
+              quality: label(qual + " [" + tag + " · " + provider + "]"),
               headers: streamHeaders, subtitles: subtitles });
           }
         }
@@ -595,7 +596,7 @@ class DefaultExtension extends MProvider {
     return streams;
   }
 
-  // Pure-JS base64 decoder â€” atob() is not available in Mangayomi's QuickJS runtime.
+  // Pure-JS base64 decoder — atob() is not available in Mangayomi's QuickJS runtime.
   _b64dec(s) {
     var t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     s = s.replace(/[^A-Za-z0-9+/]/g, "");
@@ -840,7 +841,7 @@ class DefaultExtension extends MProvider {
 
   // `enc` is AES-256-CBC over the JSON that used to sit in `sources`, keyed with
   // constants the player hands out in plain text. Returns the playlist URL, or
-  // "" if the shape changed â€” a rotated key surfaces as an empty picker, not a
+  // "" if the shape changed — a rotated key surfaces as an empty picker, not a
   // crash, and the rest of the server walk carries on.
   _decodeEncSources(enc) {
     try {
@@ -866,7 +867,7 @@ class DefaultExtension extends MProvider {
 
   // The CDN 403s a master playlist that carries no ?token=. The token is
   // base64url("<expiry>|<id1>/<id2>") + "." + base64url(its HMAC-SHA256), where
-  // the two ids are the 32-hex path components of the playlist URL â€” exactly
+  // the two ids are the 32-hex path components of the playlist URL — exactly
   // what lib/e1-player.min.js builds before handing the URL to jwplayer. Media
   // playlists and segments below the master need no token.
   _signCdnUrl(url) {
@@ -880,7 +881,7 @@ class DefaultExtension extends MProvider {
     return url + (url.indexOf("?") >= 0 ? "&" : "?") + "token=" + token;
   }
 
-  // â”€â”€ Direct MegaPlay fallback (used when core.justanime.to is down) â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Direct MegaPlay fallback (used when core.justanime.to is down) ─────────
   //
   // core.justanime.to is a server-side wrapper around MegaPlay. When it is down
   // (2026-12-16/17: the host accepts the connection and never answers) the same
@@ -1018,11 +1019,18 @@ class DefaultExtension extends MProvider {
       var em = embed.match(/^(https?:\/\/[^\/]+)\/(?:[^?#]*\/)?stream\/s-\d+\/(\d+)\/(?:sub|dub)/);
       if (!em) return null;
       var apiHost = em[1], srcId = em[2];
+      // VidPlay (vidtube.site) is a different player with its own endpoint.
+      var isVt = apiHost.indexOf("vidtube") >= 0;
+      var tm = embed.match(/\/(sub|dub)(?:[?#]|$)/);
       // The id in the path is only a routing key; the real one is the page's data-id.
       var page = await this._akGet(embed, AK_BASE + "/");
-      var pm = ((page && page.body) || "").match(/data-id="(\d+)"/) || ((page && page.body) || "").match(/<title>File (\d+)/i);
+      var pbody = (page && page.body) || "";
+      var pm = pbody.match(/getSourcesNew\?id=(\d+)/) || pbody.match(/data-id="(\d+)"/) || pbody.match(/<title>File (\d+)/i);
       if (pm) srcId = pm[1];
-      var gres = await this.client.get(apiHost + "/stream/getSources?id=" + srcId, {
+      var srcUrl = isVt
+        ? apiHost + "/stream/getSourcesNew?id=" + srcId + "&type=" + (tm ? tm[1] : "sub")
+        : apiHost + "/stream/getSources?id=" + srcId;
+      var gres = await this.client.get(srcUrl, {
         "User-Agent": this.ua, "Referer": apiHost + "/", "X-Requested-With": "XMLHttpRequest", "Accept": "application/json",
       });
       var g = JSON.parse(gres.body);
@@ -1076,30 +1084,37 @@ class DefaultExtension extends MProvider {
       // soft sub first; hsub (burned-in) only when there is nothing else
       var list = type === "dub" ? byType["dub"] : (byType["sub"] || byType["hsub"]);
       if (!list || !list.length) continue;
-      list = list.slice().sort(function(a, b) { return rank(a) - rank(b); });
-      for (var k = 0; k < list.length && k < 2; k++) {
-        if (!list[k].linkId) continue;
-        var r = await this._akResolve(list[k].linkId);
-        if (!r) continue;
-        out[type] = {
-          sources: [{ url: r.url, quality: "auto", isM3U8: true }],
-          subtitles: r.subs,
-          headers: { "Referer": r.referer },
-        };
-        break;
+      var isVp = function(e) { return /^vidplay$/i.test(e.name); };
+      var vpEntry = null;
+      for (var vi2 = 0; vi2 < list.length; vi2++) if (isVp(list[vi2])) { vpEntry = list[vi2]; break; }
+      var mega = list.filter(function(e) { return !isVp(e); }).sort(function(a, b) { return rank(a) - rank(b); });
+      var primary = null;
+      for (var k = 0; k < mega.length && k < 2 && !primary; k++) {
+        if (mega[k].linkId) primary = await this._akResolve(mega[k].linkId);
       }
+      // VidPlay carries 1080p/720p/480p with the sound built in, so its variants
+      // are real quality choices. Not every show has it.
+      var vp = vpEntry && vpEntry.linkId ? await this._akResolve(vpEntry.linkId) : null;
+      if (!primary && !vp) continue;
+      var base = primary || vp;
+      var srcs = [];
+      if (primary) srcs.push({ url: primary.url, quality: "auto", isM3U8: true });
+      if (vp) srcs.push({ url: vp.url, quality: "auto", isM3U8: true, tag: "vidplay", headers: { "Referer": vp.referer } });
+      out[type] = { sources: srcs, subtitles: base.subs, headers: { "Referer": base.referer } };
     }
     // Newer shows: MegaPlay keeps ONE master with every audio language as a rendition
     // (Japanese default, English, ...), and "sub" and "dub" are the same file. Offer
     // it once; the language is picked in the player's audio menu.
-    if (out.sub && out.dub && out.sub.sources[0].url.split("?")[0] === out.dub.sources[0].url.split("?")[0]) {
-      out.sub.merged = true;
-      delete out.dub;
+    if (out.sub && out.dub && !out.sub.sources[0].tag && !out.dub.sources[0].tag &&
+        out.sub.sources[0].url.split("?")[0] === out.dub.sources[0].url.split("?")[0]) {
+      out.sub.sources[0].merged = true;
+      out.dub.sources.shift();                       // keep dub's other sources (VidPlay), if any
+      if (!out.dub.sources.length) delete out.dub;
     }
     return (out.sub || out.dub) ? out : null;
   }
 
-  // â”€â”€ Filters â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Filters ────────────────────────────────────────────────────────────────
 
   getFilterList() {
     return [
