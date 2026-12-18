@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.3.2",
+    "version": "6.3.3",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -561,18 +561,25 @@ class DefaultExtension extends MProvider {
               var variants = await self.resolveMasterPlaylist(streamUrl, streamHeaders);
               if (variants.length > 0) {
                 if (variants.audios && variants.audios.length) {
-                  // Separate-audio show (Blue Box S2): hand over the MASTER, not
-                  // per-quality variants. Variants are silent, and attaching the
-                  // rendition as external `audios` breaks Sub<->Dub: the app
-                  // re-applies the last chosen audio track on every stream switch,
-                  // so the first entry's Japanese file would be re-applied over the
-                  // dub, and the external track kept playing after the episode was
-                  // closed. In a master the audio is mpv's own track id 1, which
-                  // is "this stream's language" in both the sub and the dub master.
+                  // Separate-audio show (Blue Box S2, Ramparts of Ice S2): the default
+                  // entry is the MASTER, not per-quality variants. Variants are silent,
+                  // and attaching the rendition as external `audios` breaks Sub<->Dub
+                  // (the app re-applies the last chosen audio track on every stream
+                  // switch) and the external track may keep playing after the episode
+                  // is closed. In a master the audio is mpv's own track id 1, which is
+                  // "this stream's language" in both the sub and the dub master, and
                   // mpv picks the best variant by itself.
                   streams.push({ url: streamUrl, originalUrl: streamUrl,
                     quality: label("Auto [" + tag + " · " + srcName + "]"),
                     headers: streamHeaders, subtitles: subtitles });
+                  // Quality choices, listed AFTER Auto so they never become the default:
+                  // one variant per resolution with the renditions attached as external
+                  // audio. Pick these only when Auto's quality is not what you want.
+                  for (var qv = 0; qv < variants.length; qv++) {
+                    streams.push({ url: variants[qv].url, originalUrl: streamUrl,
+                      quality: label(variants[qv].quality + " [" + tag + " · " + srcName + "]"),
+                      headers: streamHeaders, subtitles: subtitles, audios: variants.audios });
+                  }
                   continue;
                 }
                 for (var vi = 0; vi < variants.length; vi++) {
