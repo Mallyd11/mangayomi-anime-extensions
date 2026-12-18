@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.3.5",
+    "version": "6.3.6",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -556,8 +556,10 @@ class DefaultExtension extends MProvider {
             var s = sources[si];
             var streamUrl = s.url || s.file;
             if (!streamUrl) continue;
-            var tag = s.merged ? "SUB · DUB" : type.toUpperCase();
-            var srcName = s.tag || "mega";
+            // Same layout as AniWave: "1080p - MegaPlay [Sub]", Sub entries first, then Dub.
+            var typeTitle = type === "dub" ? "Dub" : "Sub";
+            var srcTitle = provider === "megaplay" ? (s.tag === "vidplay" ? "VidPlay" : "MegaPlay") : "AnimeGG";
+            var mk = function(q) { return label(q + " - " + srcTitle + " [" + typeTitle + "]"); };
 
             // Stream headers must come from the API where it supplies them: animegg's
             // CDN returns HTTP 500 for any Referer other than https://www.animegg.org/.
@@ -574,30 +576,32 @@ class DefaultExtension extends MProvider {
               var variants = await self.resolveMasterPlaylist(streamUrl, streamHeaders);
               if (variants.length > 0) {
                 if (variants.audios && variants.audios.length) {
-                  // Separate-audio show (Blue Box S2, Ramparts of Ice S2): the default
-                  // entry is the MASTER, not per-quality variants. Variants are silent,
-                  // and attaching the rendition as external `audios` breaks Sub<->Dub
-                  // (the app re-applies the last chosen audio track on every stream
-                  // switch) and the external track may keep playing after the episode
-                  // is closed. In a master the audio is mpv's own track id 1, which is
-                  // "this stream's language" in both the sub and the dub master, and
-                  // mpv picks the best variant by itself.
-                  streams.push({ url: streamUrl, originalUrl: streamUrl,
-                    quality: label(s.merged ? "Auto [Sub/Dub: audio menu]" : "Auto [" + tag + " · " + srcName + "]"),
-                    headers: streamHeaders, subtitles: subtitles });
-                  // Quality choices, listed AFTER Auto so they never become the default:
-                  // one variant per resolution with the renditions attached as external
-                  // audio. Pick these only when Auto's quality is not what you want.
+                  // Separate-audio show (Blue Box S2, Ramparts of Ice S2): the quality
+                  // variants carry no sound, so each one is handed over with the audio
+                  // renditions attached, the language that should play first at the
+                  // head of the list. Sub puts the master's default (Japanese) first,
+                  // Dub puts English first. Newer shows use ONE master for both, so the
+                  // Dub entries get a throwaway query on the variant URL: the app
+                  // ignores a pick whose URL equals the current one, which would make
+                  // Dub 1080p unselectable from Sub 1080p. The CDN ignores the query.
+                  var auds = variants.audios.slice();
+                  if (type === "dub") {
+                    for (var ai = 0; ai < auds.length; ai++) {
+                      if (/^en/i.test(auds[ai].label || "")) { auds.unshift(auds.splice(ai, 1)[0]); break; }
+                    }
+                  }
                   for (var qv = 0; qv < variants.length; qv++) {
-                    streams.push({ url: variants[qv].url, originalUrl: streamUrl,
-                      quality: label(s.merged ? variants[qv].quality : variants[qv].quality + " [" + tag + " · " + srcName + "]"),
-                      headers: streamHeaders, subtitles: subtitles, audios: variants.audios });
+                    var vu = variants[qv].url;
+                    if (type === "dub") vu += (vu.indexOf("?") >= 0 ? "&" : "?") + "audio=dub";
+                    streams.push({ url: vu, originalUrl: streamUrl,
+                      quality: mk(variants[qv].quality),
+                      headers: streamHeaders, subtitles: subtitles, audios: auds });
                   }
                   continue;
                 }
                 for (var vi = 0; vi < variants.length; vi++) {
                   streams.push({ url: variants[vi].url, originalUrl: streamUrl,
-                    quality: label(variants[vi].quality + " [" + tag + " · " + srcName + "]"),
+                    quality: mk(variants[vi].quality),
                     headers: streamHeaders, subtitles: subtitles });
                 }
                 continue;
@@ -606,7 +610,7 @@ class DefaultExtension extends MProvider {
             var qual = s.quality || "auto";
             if (qual !== "auto" && /^\d+$/.test(qual)) qual += "p";
             streams.push({ url: streamUrl, originalUrl: streamUrl,
-              quality: label(qual + " [" + tag + " · " + provider + "]"),
+              quality: mk(qual === "auto" ? "Auto" : qual),
               headers: streamHeaders, subtitles: subtitles });
           }
         }
@@ -1123,15 +1127,9 @@ class DefaultExtension extends MProvider {
       if (vp) srcs.push({ url: vp.url, quality: "auto", isM3U8: true, tag: "vidplay", headers: { "Referer": vp.referer } });
       out[type] = { sources: srcs, subtitles: base.subs, headers: { "Referer": base.referer } };
     }
-    // Newer shows: MegaPlay keeps ONE master with every audio language as a rendition
-    // (Japanese default, English, ...), and "sub" and "dub" are the same file. Offer
-    // it once; the language is picked in the player's audio menu.
-    if (out.sub && out.dub && !out.sub.sources[0].tag && !out.dub.sources[0].tag &&
-        out.sub.sources[0].url.split("?")[0] === out.dub.sources[0].url.split("?")[0]) {
-      out.sub.sources[0].merged = true;
-      out.dub.sources.shift();                       // keep dub's other sources (VidPlay), if any
-      if (!out.dub.sources.length) delete out.dub;
-    }
+    // Newer shows: "sub" and "dub" are the same master (every audio language is a
+    // rendition). Both are returned; getVideoList tells them apart by which language
+    // it lists first.
     return (out.sub || out.dub) ? out : null;
   }
 
