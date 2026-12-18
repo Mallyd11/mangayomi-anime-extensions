@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.3.3",
+    "version": "6.3.4",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -174,11 +174,24 @@ class DefaultExtension extends MProvider {
       }
     }
 
+    // Sub/Dub availability per episode, from AniKoto's episode list (AniList has no
+    // dub data). Best effort: a miss only means no badge, never a failed detail page.
+    var avail = null;
+    if (epCount > 0) {
+      try {
+        var found = await this._akFind(id);
+        if (found) avail = found.eps || await this._akEpisodes(found.animeId, found.slug);
+      } catch (e) { avail = null; }
+    }
+
     var chapters = [];
     for (var i = 1; i <= epCount; i++) {
+      var a = avail && avail[String(i)];
+      var badge = a ? (a.sub && a.dub ? "Sub · Dub" : a.dub ? "Dub" : a.sub ? "Sub" : "") : "";
       chapters.push({
         name: "Episode " + i,
         url: "https://www.miruro.to/watch/" + id + "/" + i,
+        scanlator: badge,
         isFiller: false,
       });
     }
@@ -963,7 +976,8 @@ class DefaultExtension extends MProvider {
     for (var i = 0; i < els.length; i++) {
       var n = els[i].attr("data-num") || "";
       if (!n || eps[n]) continue;
-      eps[n] = { ids: els[i].attr("data-ids") || "", mal: els[i].attr("data-mal") || "" };
+      eps[n] = { ids: els[i].attr("data-ids") || "", mal: els[i].attr("data-mal") || "",
+        sub: els[i].attr("data-sub") === "1", dub: els[i].attr("data-dub") === "1" };
     }
     return eps;
   }
