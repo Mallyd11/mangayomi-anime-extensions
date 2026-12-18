@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.3.6",
+    "version": "6.3.7",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -184,16 +184,22 @@ class DefaultExtension extends MProvider {
       } catch (e) { avail = null; }
     }
 
+    var split = this.pref("miruro_split") === true;
     var chapters = [];
     for (var i = 1; i <= epCount; i++) {
       var a = avail && avail[String(i)];
       var badge = a ? (a.sub && a.dub ? "Sub · Dub" : a.dub ? "Dub" : a.sub ? "Sub" : "") : "";
-      chapters.push({
-        name: "Episode " + i,
-        url: "https://www.miruro.to/watch/" + id + "/" + i,
-        scanlator: badge,
-        isFiller: false,
-      });
+      var epUrl = "https://www.miruro.to/watch/" + id + "/" + i;
+      if (split && a && a.dub && a.sub) {
+        // Dub is pushed first because the list is reversed below, which puts Sub on top.
+        // The Sub chapter keeps the plain link, so existing watch progress stays on it.
+        chapters.push({ name: "Episode " + i + " (Dub)", url: epUrl + "?dub=1", scanlator: "Dub", isFiller: false });
+        chapters.push({ name: "Episode " + i, url: epUrl, scanlator: "Sub", isFiller: false });
+      } else if (split && a && a.dub && !a.sub) {
+        chapters.push({ name: "Episode " + i, url: epUrl + "?dub=1", scanlator: "Dub", isFiller: false });
+      } else {
+        chapters.push({ name: "Episode " + i, url: epUrl, scanlator: split ? (a && a.sub ? "Sub" : "") : badge, isFiller: false });
+      }
     }
     if (!chapters.length) {
       chapters.push({ name: "No episodes available", url: "n/a", isFiller: false });
@@ -468,8 +474,9 @@ class DefaultExtension extends MProvider {
   async getVideoList(url) {
     if (!url || url === "n/a") return [];
     var id, num;
+    var wantDub = /[?&]dub=1/.test(url);
     if (url.charAt(0) === "{") {
-      try { var info = JSON.parse(url); id = info.animeId; num = info.num; } catch (e) { return []; }
+      try { var info = JSON.parse(url); id = info.animeId; num = info.num; wantDub = !!info.dub; } catch (e) { return []; }
     } else {
       var parts = url.replace(/[?#].*$/, "").split("/");
       num = parseInt(parts.pop(), 10);
@@ -479,6 +486,10 @@ class DefaultExtension extends MProvider {
 
     var audioList = this.pref("miruro_audio");
     if (!audioList || !audioList.length) audioList = ["sub"];
+    // "Sub and Dub as separate episodes": each chapter plays ONE version. The app keeps
+    // the audio track you last used when you switch quality entries inside the player,
+    // so Sub and Dub in one list cannot reliably start in their own language.
+    if (this.pref("miruro_split") === true) audioList = [wantDub ? "dub" : "sub"];
 
     var streams = [];
     var self = this;
@@ -592,7 +603,7 @@ class DefaultExtension extends MProvider {
                   }
                   for (var qv = 0; qv < variants.length; qv++) {
                     var vu = variants[qv].url;
-                    if (type === "dub") vu += (vu.indexOf("?") >= 0 ? "&" : "?") + "audio=dub";
+                    if (type === "dub" && audioList.length > 1) vu += (vu.indexOf("?") >= 0 ? "&" : "?") + "audio=dub";
                     streams.push({ url: vu, originalUrl: streamUrl,
                       quality: mk(variants[qv].quality),
                       headers: streamHeaders, subtitles: subtitles, audios: auds });
@@ -1211,6 +1222,14 @@ class DefaultExtension extends MProvider {
           values:      ["sub"],
           entries:     ["Sub", "Dub"],
           entryValues: ["sub", "dub"],
+        },
+      },
+      {
+        key: "miruro_split",
+        checkBoxPreference: {
+          title: "Sub and Dub as separate episodes",
+          summary: "Lists every episode that has both twice, once per version. Opening the Dub one starts in English and the Sub one in Japanese. Mangayomi keeps your last audio choice when you switch quality entries inside the player, so this is the reliable way to get each version's own audio. Overrides Audio type. Refresh the anime after changing it.",
+          value: false,
         },
       },
     ];
