@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.3.4",
+    "version": "6.3.5",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -583,14 +583,14 @@ class DefaultExtension extends MProvider {
                   // "this stream's language" in both the sub and the dub master, and
                   // mpv picks the best variant by itself.
                   streams.push({ url: streamUrl, originalUrl: streamUrl,
-                    quality: label("Auto [" + tag + " · " + srcName + "]"),
+                    quality: label(s.merged ? "Auto [Sub/Dub: audio menu]" : "Auto [" + tag + " · " + srcName + "]"),
                     headers: streamHeaders, subtitles: subtitles });
                   // Quality choices, listed AFTER Auto so they never become the default:
                   // one variant per resolution with the renditions attached as external
                   // audio. Pick these only when Auto's quality is not what you want.
                   for (var qv = 0; qv < variants.length; qv++) {
                     streams.push({ url: variants[qv].url, originalUrl: streamUrl,
-                      quality: label(variants[qv].quality + " [" + tag + " · " + srcName + "]"),
+                      quality: label(s.merged ? variants[qv].quality : variants[qv].quality + " [" + tag + " · " + srcName + "]"),
                       headers: streamHeaders, subtitles: subtitles, audios: variants.audios });
                   }
                   continue;
