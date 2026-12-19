@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.3.10",
+    "version": "6.3.11",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -562,6 +562,7 @@ class DefaultExtension extends MProvider {
               subtitles.push({ file: tUrl, label: track.label || "Unknown", default: !!(track.default || track.isDefault) });
             }
           }
+          subtitles = this._orderSubs(subtitles, this._subLang(type === "dub" ? "miruro_sub_lang_dub" : "miruro_sub_lang_sub", "english"));
           if (type === "sub" && subtitles.length > 0 && !subtitles.some(function(s) { return s.default; })) {
             subtitles[0].default = true;
           }
@@ -651,6 +652,42 @@ class DefaultExtension extends MProvider {
     }
 
     return streams;
+  }
+
+  // ── Subtitle language, separately for Sub and Dub ──────────────────────────
+  //
+  // Mangayomi starts the FIRST subtitle in the list unless the viewer set a default
+  // subtitle language in the app itself (that wins over this). So the chosen language
+  // is moved to the front. A plain track beats a forced / AI / SDH variant of the same
+  // language, and an unmatched choice leaves the site's order alone.
+  _subLang(key, fallback) {
+    var v = null;
+    try { v = this.pref(key); } catch (e) {}
+    return v ? String(v) : fallback;
+  }
+
+  _orderSubs(subs, want) {
+    if (!subs || !subs.length) return subs;
+    if (want === "off") return [];
+    if (!want || want === "site") return subs;
+    var best = -1, bestScore = 99;
+    for (var i = 0; i < subs.length; i++) {
+      var lab = String(subs[i].label || "").toLowerCase();
+      var odd = /forced|\bai\b|sdh|signs|songs/.test(lab);
+      var score;
+      if (lab === want) score = 0;
+      else if (lab.indexOf(want) === 0) score = odd ? 3 : 1;
+      else if (lab.indexOf(want) >= 0) score = odd ? 4 : 2;
+      else continue;
+      if (score < bestScore) { best = i; bestScore = score; }
+    }
+    if (best < 0) return subs;
+    var out = subs.slice();
+    var pick = out.splice(best, 1)[0];
+    for (var k = 0; k < out.length; k++) out[k].default = false;
+    pick.default = true;
+    out.unshift(pick);
+    return out;
   }
 
   // ── Intro / Outro chapters ─────────────────────────────────────────────────
@@ -1281,6 +1318,26 @@ class DefaultExtension extends MProvider {
           values:      ["sub"],
           entries:     ["Sub", "Dub"],
           entryValues: ["sub", "dub"],
+        },
+      },
+      {
+        key: "miruro_sub_lang_sub",
+        listPreference: {
+          title: "Subtitle language (Sub)",
+          summary: "Starts with this language when the episode opens. A plain track is chosen over forced, AI or SDH ones, and nothing changes if the language is not offered. A default subtitle language set inside Mangayomi overrides this. Switching between Sub and Dub inside the player keeps your last subtitle.",
+          valueIndex: 2,
+          entries:     ["Site order (as listed)", "Off (no subtitles)", "English", "Spanish", "Portuguese", "French", "German", "Italian", "Russian", "Arabic", "Indonesian", "Thai", "Vietnamese", "Turkish", "Polish", "Dutch", "Chinese", "Japanese", "Korean", "Malay"],
+          entryValues: ["site", "off", "english", "spanish", "portuguese", "french", "german", "italian", "russian", "arabic", "indonesian", "thai", "vietnamese", "turkish", "polish", "dutch", "chinese", "japanese", "korean", "malay"],
+        },
+      },
+      {
+        key: "miruro_sub_lang_dub",
+        listPreference: {
+          title: "Subtitle language (Dub)",
+          summary: "Starts with this language when the episode opens. A plain track is chosen over forced, AI or SDH ones, and nothing changes if the language is not offered. A default subtitle language set inside Mangayomi overrides this. Switching between Sub and Dub inside the player keeps your last subtitle.",
+          valueIndex: 2,
+          entries:     ["Site order (as listed)", "Off (no subtitles)", "English", "Spanish", "Portuguese", "French", "German", "Italian", "Russian", "Arabic", "Indonesian", "Thai", "Vietnamese", "Turkish", "Polish", "Dutch", "Chinese", "Japanese", "Korean", "Malay"],
+          entryValues: ["site", "off", "english", "spanish", "portuguese", "french", "german", "italian", "russian", "arabic", "indonesian", "thai", "vietnamese", "turkish", "polish", "dutch", "chinese", "japanese", "korean", "malay"],
         },
       },
       {
