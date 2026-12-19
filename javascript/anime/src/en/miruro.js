@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.3.7",
+    "version": "6.3.8",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -601,12 +601,21 @@ class DefaultExtension extends MProvider {
                       if (/^en/i.test(auds[ai].label || "")) { auds.unshift(auds.splice(ai, 1)[0]); break; }
                     }
                   }
+                  // One entry = ONE audio language: an mpv EDL of that language's audio
+                  // rendition plus the video variant. The audio is then track 1 in every
+                  // entry, and the app re-applies "the last track by id" when another entry
+                  // is picked, so Sub <-> Dub switches language instead of keeping the old
+                  // one (same approach as 1Anime's Dub). It also keeps the player from
+                  // reading all 17 renditions' worth of options and pulling audio far ahead.
+                  var audFile = auds[0].file;
                   for (var qv = 0; qv < variants.length; qv++) {
                     var vu = variants[qv].url;
                     if (type === "dub" && audioList.length > 1) vu += (vu.indexOf("?") >= 0 ? "&" : "?") + "audio=dub";
-                    streams.push({ url: vu, originalUrl: streamUrl,
+                    var edl = "edl://!new_stream;%" + audFile.length + "%" + audFile +
+                              ";!new_stream;%" + vu.length + "%" + vu;
+                    streams.push({ url: edl, originalUrl: edl,
                       quality: mk(variants[qv].quality),
-                      headers: streamHeaders, subtitles: subtitles, audios: auds });
+                      headers: streamHeaders, subtitles: subtitles });
                   }
                   continue;
                 }

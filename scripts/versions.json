@@ -26,17 +26,17 @@
         }
     },
     "anime": {
+        "Miruro": {
+            "name": "Miruro",
+            "version": "6.3.8",
+            "langs": "en",
+            "lastUpd": 1797702421.461485
+        },
         "1Anime": {
             "name": "1Anime",
             "version": "0.3.4",
             "langs": "en",
             "lastUpd": 1797701939.998036
-        },
-        "Miruro": {
-            "name": "Miruro",
-            "version": "6.3.7",
-            "langs": "en",
-            "lastUpd": 1797618657.225421
         },
         "AnimeRoute": {
             "name": "AnimeRoute",
