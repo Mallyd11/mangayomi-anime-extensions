@@ -8,7 +8,7 @@ const mangayomiSources = [
     "iconUrl": "https://www.google.com/s2/favicons?sz=256&domain=https://1anime.app",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.4.0",
+    "version": "0.4.1",
     "pkgPath": "anime/src/en/oneanime.js",
     "isManga": false,
     "isNsfw": false,
@@ -433,8 +433,6 @@ var OA_GOOD_PROVIDER = "Zen";
 var OA_DEFAULT_PLAYLIST_HOST = "https://reanime-playlist.mallybus7.workers.dev";
 var OA_PLAYLIST_HOST = null; // { base, ok, ts } of its last health check
 var OA_EXT_BY_LETTER = { w: "webp", p: "png", t: "ts", j: "jpg", g: "jpeg", i: "image", m: "m4s", a: "aac" };
-// Episodes whose build was already started ahead of time (key anilistId|episode -> ms).
-var OA_PREFETCHED = {};
 // ~2.8 hours of 4 s segments. A movie of 2 h is ~1800 parts (~230 KB of URL); beyond this
 // the plain file is used rather than hand the player an unreasonably large URL.
 var OA_MAX_AUDIO_SEGMENTS = 2500;
@@ -886,15 +884,16 @@ class DefaultExtension extends MProvider {
   //
   // One probe of the link, without following the redirect a ready file answers with. The
   // request itself is what starts a build. Never rejects.
-  async isBuilding(downloadUrl, headers) {
+  async isBuilding(downloadUrl, headers, detailed) {
     try {
       var c = new Client({ "useDartHttpClient": true, "followRedirects": false });
       var h = {};
       for (var k in headers) h[k] = headers[k];
       h["Range"] = "bytes=0-0";
       var res = await c.get(downloadUrl, h);
+      if (detailed) return res.statusCode === 202 ? "building" : (res.statusCode === 200 || res.statusCode === 206 ? "ready" : "unavailable");
       return res.statusCode === 202;
-    } catch (e) { return false; }
+    } catch (e) { return detailed ? "unavailable" : false; }
   }
 
   // Block until the build is done. "<link>/progress" is a server-sent-events stream that stays
@@ -917,23 +916,6 @@ class DefaultExtension extends MProvider {
       building = await this.isBuilding(downloadUrl, headers);
     }
     return building;
-  }
-
-  // The next episode's download link, so its build can be started ahead of being opened (a
-  // probe is what starts a build; a file already built just answers). Never rejects; null
-  // when there is no next episode or it cannot be resolved. An episode asked for in the last
-  // 20 minutes is skipped.
-  async nextEpisodeLink(anilistId, episode) {
-    try {
-      var n = Number(episode);
-      if (!(n >= 0) || Math.floor(n) !== n) return null;
-      var memo = anilistId + "|" + (n + 1);
-      var now = Date.now();
-      if (OA_PREFETCHED[memo] && now - OA_PREFETCHED[memo] < 20 * 60 * 1000) return null;
-      var data = await this.flixEmbed(anilistId, n + 1, OA_GOOD_PROVIDER);
-      OA_PREFETCHED[memo] = now;
-      return data.dl;
-    } catch (e) { return null; }
   }
 
   // The master m3u8 carries the real resolution and the separate English audio rendition.
@@ -1508,21 +1490,39 @@ class DefaultExtension extends MProvider {
     var host = await this.playlistHost();
     if (host) {
       try {
-        var fastSubs = await this.defaultSubtitles(shared.data.subtitles || [], kinds[0], { "Referer": "https://flixcloud.cc/" });
+        var fileHeaders = { "Referer": "https://flixcloud.cc/" };
+        // Asked alongside the playlists (no added wait); asking also starts the file's build.
+        var fileJob = this.isBuilding(shared.data.dl, fileHeaders, true);
+        var fastSubs = await this.defaultSubtitles(shared.data.subtitles || [], kinds[0], fileHeaders);
         var fast = await this.cdnEntries(host, shared.data, kinds, fastSubs);
-        if (fast.length) return fast;
+        if (fast.length) {
+          // The stream has no chapter markers (Opening, Ending...): they live in the file. A
+          // file that is already built is listed after the stream entries; one still being built
+          // is not offered (it cannot be opened until it is whole) and shows up on a later open.
+          if ((await fileJob) === "ready") {
+            var res = (fast[0].quality.match(/ (\d+p) /) || [])[1] || "";
+            for (var f = 0; f < kinds.length; f++) {
+              var ftag = "#" + kinds[f].toLowerCase() + "file";
+              fast.push({
+                url: shared.data.dl + ftag,
+                originalUrl: shared.data.dl + "&x=.mkv" + ftag,
+                quality: "Zen" + (res ? " " + res : "") + " · " + kinds[f] + " (file, chapters)",
+                headers: fileHeaders,
+                subtitles: fastSubs,
+              });
+            }
+          }
+          return fast;
+        }
       } catch (e0) { /* fall through to the file */ }
     }
 
-    // Hand the player a file that is ready, never one still being built (see isBuilding). The
-    // next episode is prepared during the wait and its build is started only after this one is
-    // done (building both at once slowed ReAnime's current episode by ~5 s).
+    // Hand the player a file that is ready, never one still being built (see isBuilding). No
+    // next-episode preparation: its second decryption of an embed page made opening slower.
     var headers = { "Referer": "https://flixcloud.cc/" };
-    var next = this.nextEpisodeLink(anilistId, episode);
-    var stillBuilding = await this.waitUntilBuilt(shared.data.dl, headers, next);
+    var stillBuilding = await this.waitUntilBuilt(shared.data.dl, headers, null);
     if (stillBuilding) throw new Error("1Anime is still preparing this episode's file. Tap Retry in a few seconds.");
-    var nextDl = await next;
-    var bases = (await Promise.all([this.serverBases(shared.data, enabled), nextDl ? this.isBuilding(nextDl, headers) : null]))[0];
+    var bases = await this.serverBases(shared.data, enabled);
 
     // Same subtitles on every server (same video id), decided once; the default follows
     // which kind leads the list (see splitEpisodes).
