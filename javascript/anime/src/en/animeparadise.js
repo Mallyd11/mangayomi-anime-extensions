@@ -10,7 +10,7 @@ const mangayomiSources = [
       "https://www.google.com/s2/favicons?sz=128&domain=https://animeparadise.moe",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.3.6",
+    "version": "0.3.7",
     "pkgPath": "anime/src/en/animeparadise.js",
     "notes": "",
   },
@@ -221,7 +221,9 @@ class DefaultExtension extends MProvider {
 
     var subtitles = epData.subData.map((sub) => ({
       "label": sub.label,
-      "file": `${this.source.apiUrl}/stream/file/${sub.src}`,
+      "file": sub.src.startsWith("http")
+        ? sub.src
+        : `${this.source.apiUrl}/stream/file/${sub.src}`,
     }));
 
     streams[0].subtitles = subtitles;
