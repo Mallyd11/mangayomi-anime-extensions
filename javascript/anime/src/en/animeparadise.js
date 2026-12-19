@@ -10,7 +10,7 @@ const mangayomiSources = [
       "https://www.google.com/s2/favicons?sz=128&domain=https://animeparadise.moe",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.3.7",
+    "version": "0.3.8",
     "pkgPath": "anime/src/en/animeparadise.js",
     "notes": "",
   },
@@ -174,6 +174,25 @@ class DefaultExtension extends MProvider {
         // hands back an absolute upstream URL rather than a proxy path.
         var baseUrl = url.substring(0, url.lastIndexOf("/") + 1);
 
+        // The audio is a separate rendition (EXT-X-MEDIA), so a bare variant
+        // URL plays silent video. Collect the renditions (default language
+        // first) and attach them to every quality as external `audios`.
+        var audios = [];
+        for (let i = 0; i < lines.length; i++) {
+          if (!lines[i].startsWith("#EXT-X-MEDIA:") || lines[i].indexOf("TYPE=AUDIO") < 0) continue;
+          var uriM = lines[i].match(/URI="([^"]+)"/);
+          if (!uriM) continue;
+          var nameM = lines[i].match(/NAME="([^"]*)"/);
+          var aUrl = uriM[1].startsWith("http")
+            ? uriM[1]
+            : uriM[1].charAt(0) === "/"
+              ? proxyOrigin + uriM[1]
+              : proxyBase + "m3u8?url=" + baseUrl + uriM[1];
+          var entry = { file: aUrl, label: nameM ? nameM[1] : "Audio" };
+          if (lines[i].indexOf("DEFAULT=YES") > -1) audios.unshift(entry);
+          else audios.push(entry);
+        }
+
         for (let i = 0; i < lines.length; i++) {
           if (lines[i].startsWith("#EXT-X-STREAM-INF:")) {
             var resMatch = lines[i].match(/RESOLUTION=(\d+x\d+)/);
@@ -202,6 +221,7 @@ class DefaultExtension extends MProvider {
               originalUrl: m3u8Url,
               quality: resolution,
               headers: streamHeaders,
+              audios: audios,
             });
           }
         }

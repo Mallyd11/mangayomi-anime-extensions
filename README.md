@@ -29,7 +29,7 @@ This repository contains the available javascript extension catalogues for the M
 | Anikage | 0.1.1 | ? | Sub+Dub | 2026/11/23 |
 | AnimeHeaven | 0.0.14 | Yes | Sub Only | 2026/11/01 |
 | AnimeKai | 0.1.2 | ? | Sub+Dub | 2026/11/01 |
-| AnimeParadise | 0.3.7 | No | Sub Only | 2026/12/19 |
+| AnimeParadise | 0.3.8 | No | Sub Only | 2026/12/19 |
 | AnimeRoute | 0.3.3 | Yes | Sub+Dub | 2026/12/16 |
 | Hanime | 0.1.0 | ? | Sub Only | 2026/12/03 |
 | HentaiMama | 0.1.0 | Yes | Sub Only | 2026/12/02 |
