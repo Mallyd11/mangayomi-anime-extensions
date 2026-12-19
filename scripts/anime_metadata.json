@@ -47,10 +47,6 @@
         "downloads": "?",
         "subDub": "Sub+Dub"
     },
-    "Senshi": {
-        "downloads": "?",
-        "subDub": "Sub+Dub"
-    },
     "AllWish": {
         "downloads": "Yes",
         "subDub": "Sub+Dub"
@@ -85,6 +81,10 @@
     },
     "AnimeRoute": {
         "downloads": "Yes",
+        "subDub": "Sub+Dub"
+    },
+    "Senshi": {
+        "downloads": "?",
         "subDub": "Sub+Dub"
     }
 }

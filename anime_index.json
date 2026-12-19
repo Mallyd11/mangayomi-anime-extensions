@@ -44,28 +44,6 @@
         "notes": ""
     },
     {
-        "name": "Senshi",
-        "id": 728461935,
-        "baseUrl": "https://senshi.to",
-        "lang": "en",
-        "typeSource": "single",
-        "iconUrl": "https://www.google.com/s2/favicons?sz=256&domain=https://senshi.to",
-        "dateFormat": "",
-        "dateFormatLocale": "",
-        "isNsfw": false,
-        "hasCloudflare": false,
-        "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/senshi.js",
-        "apiUrl": "",
-        "version": "0.6.2",
-        "isManga": false,
-        "itemType": 1,
-        "isFullData": false,
-        "appMinVerReq": "0.5.0",
-        "additionalParams": "",
-        "sourceCodeLanguage": 1,
-        "notes": ""
-    },
-    {
         "name": "MyroniX",
         "id": 347219856,
         "baseUrl": "https://myronix.strangled.net",
