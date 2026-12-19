@@ -9,7 +9,7 @@ const mangayomiSources = [
       "https://www.google.com/s2/favicons?sz=64&domain=https://mangapill.com/",
     "typeSource": "single",
     "isManga": true,
-    "version": "1.0.6",
+    "version": "1.0.7",
     "dateFormat": "",
     "dateFormatLocale": "",
     "pkgPath": "manga/src/en/mangapill.js",
@@ -146,8 +146,18 @@ class DefaultExtension extends MProvider {
 
     var chapters = [];
     var chapList = doc.select("div.my-3.grid > a");
+    var seen = {};
     for (var chap of chapList) {
-      var name = chap.text;
+      // Multi-group series label chapters "Group 2 Chapter 386"; the leading
+      // "Group N" makes the app read the chapter number as N. Strip it, and
+      // keep repeats from another group under a distinct name.
+      var name = chap.text.trim().replace(/^Group\s+\d+\s+/i, "");
+      if (seen[name]) {
+        seen[name]++;
+        name = `${name} (alt scan${seen[name] > 2 ? " " + (seen[name] - 1) : ""})`;
+      } else {
+        seen[name] = 1;
+      }
       var url = chap.getHref;
       chapters.push({ name, url });
     }

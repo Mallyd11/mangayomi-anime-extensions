@@ -1,5 +1,11 @@
 {
     "manga": {
+        "Mangapill": {
+            "name": "Mangapill",
+            "version": "1.0.7",
+            "langs": "en",
+            "lastUpd": 1797690107.300023
+        },
         "WeLoMa": {
             "name": "WeLoMa",
             "version": "1.0.2",
@@ -9,12 +15,6 @@
         "Weeb Central": {
             "name": "Weeb Central",
             "version": "0.1.3",
-            "langs": "en",
-            "lastUpd": 1793544410.924809
-        },
-        "Mangapill": {
-            "name": "Mangapill",
-            "version": "1.0.6",
             "langs": "en",
             "lastUpd": 1793544410.924809
         },

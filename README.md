@@ -10,9 +10,9 @@ This repository contains the available javascript extension catalogues for the M
 
 | Name | Version | Language | Last Updated |
 |------|---------|----------|---------------|
+| Mangapill | 1.0.7 | en | 2026/12/19 |
 | WeLoMa | 1.0.2 | ja | 2026/11/01 |
 | Weeb Central | 0.1.3 | en | 2026/11/01 |
-| Mangapill | 1.0.6 | en | 2026/11/01 |
 | ReadComicOnline | 0.3.3 | en | 2026/11/01 |
 
 ## Anime
