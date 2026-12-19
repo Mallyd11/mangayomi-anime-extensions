@@ -8,7 +8,7 @@ const mangayomiSources = [
     "iconUrl": "https://www.google.com/s2/favicons?sz=256&domain=https://1anime.app",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.3.3",
+    "version": "0.3.4",
     "pkgPath": "anime/src/en/oneanime.js",
     "isManga": false,
     "isNsfw": false,
@@ -424,6 +424,8 @@ var OA_AUDIO_PTS = 1.4;
 // token-carrying playlist URL; ZenV2's newer one does not. Kept for the session so a working
 // one is not retried second.
 var OA_GOOD_PROVIDER = "Zen";
+// Episodes whose build was already started ahead of time (key anilistId|episode -> ms).
+var OA_PREFETCHED = {};
 // ~2.8 hours of 4 s segments. A movie of 2 h is ~1800 parts (~230 KB of URL); beyond this
 // the plain file is used rather than hand the player an unreasonably large URL.
 var OA_MAX_AUDIO_SEGMENTS = 2500;
@@ -890,15 +892,39 @@ class DefaultExtension extends MProvider {
   // open until the status is "ready", so reading it is a wait that needs no timer (the app's
   // JavaScript has none). Each round re-asks the link; it gives up after a few rounds or
   // ~30 s so a long file cannot outlast the app's 40 s limit for an extension call - the build
-  // carries on server side, so the next try finds it done.
-  async waitUntilBuilt(downloadUrl, headers, building) {
+  // carries on server side, so a retry finds it done. `alongside` runs during the first round
+  // (the next episode's preparation). Returns whether the file is still building.
+  async waitUntilBuilt(downloadUrl, headers, alongside) {
     var started = Date.now();
     var progressUrl = downloadUrl.replace(/(\/download\/[0-9a-f-]+)\?/, "$1/progress?");
+    var self = this;
+    var building = await this.isBuilding(downloadUrl, headers);
     for (var round = 0; round < 3 && building; round++) {
-      if (Date.now() - started > 30000) return;
-      try { await this.client.get(progressUrl, headers); } catch (e) {}
+      if (Date.now() - started > 30000) break;
+      await Promise.all([
+        (async function () { try { await self.client.get(progressUrl, headers); } catch (e) {} })(),
+        round === 0 ? alongside : null,
+      ]);
       building = await this.isBuilding(downloadUrl, headers);
     }
+    return building;
+  }
+
+  // The next episode's download link, so its build can be started ahead of being opened (a
+  // probe is what starts a build; a file already built just answers). Never rejects; null
+  // when there is no next episode or it cannot be resolved. An episode asked for in the last
+  // 20 minutes is skipped.
+  async nextEpisodeLink(anilistId, episode) {
+    try {
+      var n = Number(episode);
+      if (!(n >= 0) || Math.floor(n) !== n) return null;
+      var memo = anilistId + "|" + (n + 1);
+      var now = Date.now();
+      if (OA_PREFETCHED[memo] && now - OA_PREFETCHED[memo] < 20 * 60 * 1000) return null;
+      var data = await this.flixEmbed(anilistId, n + 1, OA_GOOD_PROVIDER);
+      OA_PREFETCHED[memo] = now;
+      return data.dl;
+    } catch (e) { return null; }
   }
 
   // The master m3u8 carries the real resolution and the separate English audio rendition.
@@ -1203,11 +1229,8 @@ class DefaultExtension extends MProvider {
 
     // The link must be opened on the host that issued it: the other mirror (fetch8) answers
     // with a redirect to a *.spacedl.top file that refuses to be opened ("429 Too Many
-    // Requests"), and fetch10/11 have not built this video. Asking is what starts the build
-    // (see isBuilding), and the file is only handed over once it is ready.
-    var infoJob = this.masterInfo(data.master, headers, data.pk);
-    await this.waitUntilBuilt(data.dl, headers, await this.isBuilding(data.dl, headers));
-    var info = (await infoJob) || { res: "", audio: null };
+    // Requests"), and fetch10/11 have not built this video.
+    var info = (await this.masterInfo(data.master, headers, data.pk)) || { res: "", audio: null };
     servers = ["Zen"];
 
     return servers.map(function (s, i) {
@@ -1311,7 +1334,15 @@ class DefaultExtension extends MProvider {
       throw new Error("1Anime has no playable stream for this episode (" + shared.errors.join("; ") + ")");
     }
 
-    var bases = await this.serverBases(shared.data, enabled);
+    // Hand the player a file that is ready, never one still being built (see isBuilding). The
+    // next episode is prepared during the wait and its build is started only after this one is
+    // done (building both at once slowed ReAnime's current episode by ~5 s).
+    var headers = { "Referer": "https://flixcloud.cc/" };
+    var next = this.nextEpisodeLink(anilistId, episode);
+    var stillBuilding = await this.waitUntilBuilt(shared.data.dl, headers, next);
+    if (stillBuilding) throw new Error("1Anime is still preparing this episode's file. Tap Retry in a few seconds.");
+    var nextDl = await next;
+    var bases = (await Promise.all([this.serverBases(shared.data, enabled), nextDl ? this.isBuilding(nextDl, headers) : null]))[0];
 
     // Same subtitles on every server (same video id), decided once; the default follows
     // which kind leads the list (see splitEpisodes).
@@ -1322,19 +1353,9 @@ class DefaultExtension extends MProvider {
     // differs), so it is built once and shared: one playlist fetch.
     var audioBody = null;
     this._why = "";
-    if (kinds.indexOf("Dub") >= 0) {
-      if (!this.dubAudioEnabled()) {
-        this._why = "English audio is off";
-      } else {
-        // One attempt: every server's playlist is the same video's.
-        for (var b = 0; b < bases.length; b++) {
-          if (!bases[b].audio) continue;
-          audioBody = await this.englishAudioEdl(bases[b].audio, bases[b].headers, bases[b].pk);
-          break;
-        }
-        if (!audioBody && !this._why) this._why = "no English audio listed";
-      }
-    }
+    // The raw audio segments the Dub entry used to preselect English from stopped being
+    // served on 2026-12-08, so Dub is the same file; the English track is in its audio menu.
+    if (kinds.indexOf("Dub") >= 0) this._why = "English audio: pick it in the player menu";
 
     var videos = [];
     for (var e = 0; e < bases.length; e++) videos = videos.concat(this.entriesFor(bases[e], kinds, audioBody));
