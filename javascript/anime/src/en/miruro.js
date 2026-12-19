@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.3.8",
+    "version": "6.3.9",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -494,6 +494,7 @@ class DefaultExtension extends MProvider {
     var streams = [];
     var self = this;
     var seenLabels = {};
+    var wantChap = this.pref("miruro_chapters") === true;
 
     // A provider can return several mirrors at the same resolution; number the
     // repeats so the picker never shows two identical entries.
@@ -545,6 +546,7 @@ class DefaultExtension extends MProvider {
           if (!typeData || !Array.isArray(typeData.sources)) continue;
 
           var typeHdrs = typeData.headers || {};
+          var segs = wantChap ? this._chapterSegs(typeData.intro, typeData.outro) : null;
 
           var subtitles = [];
           var tracks = typeData.subtitles || typeData.tracks || [];
@@ -611,8 +613,12 @@ class DefaultExtension extends MProvider {
                   for (var qv = 0; qv < variants.length; qv++) {
                     var vu = variants[qv].url;
                     if (type === "dub" && audioList.length > 1) vu += (vu.indexOf("?") >= 0 ? "&" : "?") + "audio=dub";
-                    var edl = "edl://!new_stream;%" + audFile.length + "%" + audFile +
-                              ";!new_stream;%" + vu.length + "%" + vu;
+                    var edl = segs
+                      // chapters come from the video set only, or each mark would appear twice
+                      ? "edl://!new_stream;!no_chapters;" + self._edlSet(audFile, segs) +
+                        ";!new_stream;" + self._edlSet(vu, segs)
+                      : "edl://!new_stream;%" + audFile.length + "%" + audFile +
+                        ";!new_stream;%" + vu.length + "%" + vu;
                     streams.push({ url: edl, originalUrl: edl,
                       quality: mk(variants[qv].quality),
                       headers: streamHeaders, subtitles: subtitles });
@@ -620,7 +626,8 @@ class DefaultExtension extends MProvider {
                   continue;
                 }
                 for (var vi = 0; vi < variants.length; vi++) {
-                  streams.push({ url: variants[vi].url, originalUrl: streamUrl,
+                  var vEdl = segs ? "edl://" + self._edlSet(variants[vi].url, segs) : "";
+                  streams.push({ url: vEdl || variants[vi].url, originalUrl: vEdl || streamUrl,
                     quality: mk(variants[vi].quality),
                     headers: streamHeaders, subtitles: subtitles });
                 }
@@ -629,7 +636,8 @@ class DefaultExtension extends MProvider {
             }
             var qual = s.quality || "auto";
             if (qual !== "auto" && /^\d+$/.test(qual)) qual += "p";
-            streams.push({ url: streamUrl, originalUrl: streamUrl,
+            var fEdl = segs && (s.isM3U8 || streamUrl.indexOf(".m3u8") >= 0) ? "edl://" + self._edlSet(streamUrl, segs) : "";
+            streams.push({ url: fEdl || streamUrl, originalUrl: fEdl || streamUrl,
               quality: mk(qual === "auto" ? "Auto" : qual),
               headers: streamHeaders, subtitles: subtitles });
           }
@@ -638,6 +646,43 @@ class DefaultExtension extends MProvider {
     }
 
     return streams;
+  }
+
+  // ── Intro / Outro chapters ─────────────────────────────────────────────────
+  //
+  // mpv builds a chapter list from the TITLED PARTS of an EDL, and Mangayomi's
+  // chapter_titles.lua copies that list onto the scrubber (AllWish gets the same marks
+  // from chapters stored inside its MKV files; HLS has none). So with the "Intro/Outro
+  // chapters" setting on, a stream becomes an EDL of Episode / Intro / Episode / Outro
+  // parts cut at the times the site reports. Verified in libmpv: four chapters, playback
+  // crosses every boundary in sync. The first part must NOT carry start=0 (that put the
+  // audio about 3 s ahead of the picture at the start).
+  _chapterSegs(intro, outro) {
+    var ok = function(r) { return r && isFinite(r.start) && isFinite(r.end) && r.start >= 0 && r.end > r.start; };
+    var segs = [], pos = 0;
+    if (ok(intro)) {
+      if (intro.start > 0) segs.push({ t: "Episode", s: 0, l: intro.start });
+      segs.push({ t: "Intro", s: intro.start, l: intro.end - intro.start });
+      pos = intro.end;
+    }
+    if (ok(outro) && outro.start > pos) {
+      segs.push({ t: "Episode", s: pos, l: outro.start - pos });
+      segs.push({ t: "Outro", s: outro.start, l: 0 });
+    } else if (segs.length) {
+      segs.push({ t: "Episode", s: pos, l: 0 });
+    }
+    return segs.length >= 2 ? segs : null;
+  }
+
+  // The parts of one stream set, as the body of an mpv EDL.
+  _edlSet(url, segs) {
+    var out = [];
+    for (var i = 0; i < segs.length; i++) {
+      var g = segs[i];
+      out.push("%" + url.length + "%" + url + (g.s > 0 ? ",start=" + g.s : "") +
+               (g.l > 0 ? ",length=" + g.l : "") + ",title=" + g.t);
+    }
+    return out.join(";");
   }
 
   // Pure-JS base64 decoder — atob() is not available in Mangayomi's QuickJS runtime.
@@ -1093,7 +1138,7 @@ class DefaultExtension extends MProvider {
         if (!tr[i] || !tr[i].file || tr[i].kind === "thumbnails") continue;
         subs.push({ file: tr[i].file, label: tr[i].label || "Unknown", kind: "captions", default: !!tr[i].default });
       }
-      return { url: this._signCdnUrl(m3u8), subs: subs, referer: apiHost + "/" };
+      return { url: this._signCdnUrl(m3u8), subs: subs, referer: apiHost + "/", intro: g.intro, outro: g.outro };
     } catch (e) { return null; }
   }
 
@@ -1145,7 +1190,7 @@ class DefaultExtension extends MProvider {
       var srcs = [];
       if (primary) srcs.push({ url: primary.url, quality: "auto", isM3U8: true });
       if (vp) srcs.push({ url: vp.url, quality: "auto", isM3U8: true, tag: "vidplay", headers: { "Referer": vp.referer } });
-      out[type] = { sources: srcs, subtitles: base.subs, headers: { "Referer": base.referer } };
+      out[type] = { sources: srcs, subtitles: base.subs, headers: { "Referer": base.referer }, intro: base.intro, outro: base.outro };
     }
     // Newer shows: "sub" and "dub" are the same master (every audio language is a
     // rendition). Both are returned; getVideoList tells them apart by which language
@@ -1231,6 +1276,14 @@ class DefaultExtension extends MProvider {
           values:      ["sub"],
           entries:     ["Sub", "Dub"],
           entryValues: ["sub", "dub"],
+        },
+      },
+      {
+        key: "miruro_chapters",
+        checkBoxPreference: {
+          title: "Intro/Outro chapters in the scrubber",
+          summary: "Marks the intro and outro on the seek bar when the site reports them. Plays each episode as a few joined parts, so it is experimental: if playback misbehaves, turn it off. Episodes can't be downloaded while it is on.",
+          value: false,
         },
       },
       {
