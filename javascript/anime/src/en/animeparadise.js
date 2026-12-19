@@ -10,11 +10,15 @@ const mangayomiSources = [
       "https://www.google.com/s2/favicons?sz=128&domain=https://animeparadise.moe",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.3.8",
+    "version": "0.4.0",
     "pkgPath": "anime/src/en/animeparadise.js",
     "notes": "",
   },
 ];
+
+// The site's stream host fails about half its requests at random (its own
+// upstream 429s); this Worker (proxy/animeparadise-worker.js) retries them.
+var DEFAULT_STREAM_HOST = "https://animeparadise-retry.mallybus7.workers.dev";
 
 class DefaultExtension extends MProvider {
   getPreference(key) {
@@ -148,7 +152,10 @@ class DefaultExtension extends MProvider {
 
   // Extracts the streams url for different resolutions from a hls stream.
   async extractStreams(url, autoOnly = false) {
-    var proxyBase = "https://stream.animeparadise.moe/";
+    var host = this.getPreference("animeparadise_stream_host");
+    if (host === null || host === undefined) host = DEFAULT_STREAM_HOST;
+    host = String(host).trim().replace(/\/+$/, "");
+    var proxyBase = (host || "https://stream.animeparadise.moe") + "/";
     var streamHeaders = {
       "Referer": "https://animeparadise.moe/",
       "Origin": "https://animeparadise.moe",
@@ -239,10 +246,13 @@ class DefaultExtension extends MProvider {
     var pref = this.getPreference("animeparadise_pref_video_resolution");
     var streams = await this.extractStreams(epData.streamLink, pref === "auto");
 
+    var host = this.getPreference("animeparadise_stream_host");
+    if (host === null || host === undefined) host = DEFAULT_STREAM_HOST;
+    host = String(host).trim().replace(/\/+$/, "");
     var subtitles = epData.subData.map((sub) => ({
       "label": sub.label,
       "file": sub.src.startsWith("http")
-        ? sub.src
+        ? (host ? sub.src.replace("https://stream.animeparadise.moe", host) : sub.src)
         : `${this.source.apiUrl}/stream/file/${sub.src}`,
     }));
 
@@ -321,6 +331,17 @@ class DefaultExtension extends MProvider {
           valueIndex: 0,
           entries: ["Recently added anime", "Recently added episode"],
           entryValues: ["recent_ani", "recent_ep"],
+        },
+      },
+      {
+        key: "animeparadise_stream_host",
+        editTextPreference: {
+          title: "Stream retry helper",
+          summary: "A Cloudflare Worker that retries the site's failing stream requests. Clear it to use the site directly.",
+          value: DEFAULT_STREAM_HOST,
+          dialogTitle: "Stream retry helper",
+          dialogMessage: "stream.animeparadise.moe fails about half of its requests at random, which makes " +
+            "episodes buffer forever. This helper retries them. Leave blank to connect to the site directly.",
         },
       },
       {
