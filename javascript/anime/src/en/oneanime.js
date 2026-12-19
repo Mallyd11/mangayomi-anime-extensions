@@ -8,7 +8,7 @@ const mangayomiSources = [
     "iconUrl": "https://www.google.com/s2/favicons?sz=256&domain=https://1anime.app",
     "typeSource": "single",
     "itemType": 1,
-    "version": "0.3.4",
+    "version": "0.4.0",
     "pkgPath": "anime/src/en/oneanime.js",
     "isManga": false,
     "isNsfw": false,
@@ -424,6 +424,15 @@ var OA_AUDIO_PTS = 1.4;
 // token-carrying playlist URL; ZenV2's newer one does not. Kept for the session so a working
 // one is not retried second.
 var OA_GOOD_PROVIDER = "Zen";
+// The playlist helper: a tiny stateless Cloudflare Worker (proxy/reanime-hls.js) that prints a
+// plain HLS playlist from a compact description carried in its query string. The CDN's own
+// playlists are obfuscated and an extension has no server of its own, so this is what lets the
+// player stream straight from the CDN (starts in about a second) instead of waiting for the
+// direct file to be built. It fetches and stores nothing; the key and segments come from the
+// CDN itself. Same helper ReAnime uses (same flixcloud playlists).
+var OA_DEFAULT_PLAYLIST_HOST = "https://reanime-playlist.mallybus7.workers.dev";
+var OA_PLAYLIST_HOST = null; // { base, ok, ts } of its last health check
+var OA_EXT_BY_LETTER = { w: "webp", p: "png", t: "ts", j: "jpg", g: "jpeg", i: "image", m: "m4s", a: "aac" };
 // Episodes whose build was already started ahead of time (key anilistId|episode -> ms).
 var OA_PREFETCHED = {};
 // ~2.8 hours of 4 s segments. A movie of 2 h is ~1800 parts (~230 KB of URL); beyond this
@@ -1313,6 +1322,166 @@ class DefaultExtension extends MProvider {
     return out;
   }
 
+  // ── Streaming from the CDN through the playlist helper ───────────────────
+
+  // The helper's address when it is switched on and answers its health check, else "". The
+  // check also proves it is the helper; the answer is kept for a minute.
+  async playlistHost() {
+    if (this.readPref("oneanime_pref_cdn_stream", true) === false || this.readPref("oneanime_pref_cdn_stream", true) === "false") return "";
+    var raw = String(this.readPref("oneanime_pref_playlist_host", OA_DEFAULT_PLAYLIST_HOST)).trim();
+    if (!/^https?:\/\/[^\/\s]+/.test(raw)) return "";
+    var base = raw.replace(/\/+$/, "");
+    var now = Date.now();
+    if (OA_PLAYLIST_HOST && OA_PLAYLIST_HOST.base === base && now - OA_PLAYLIST_HOST.ts < 60000) return OA_PLAYLIST_HOST.ok ? base : "";
+    var ok = false;
+    try {
+      var res = await new Client().get(base + "/health", {});
+      ok = res.statusCode === 200 && /reanime-hls ok/.test(res.body || "");
+    } catch (e) { ok = false; }
+    OA_PLAYLIST_HOST = { base: base, ok: ok, ts: now };
+    return ok ? base : "";
+  }
+
+  b64url(text) {
+    var bytes = OA_FLIX.utf8(text);
+    var A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    var s = "";
+    for (var i = 0; i < bytes.length; i += 3) {
+      var b0 = bytes[i], b1 = i + 1 < bytes.length ? bytes[i + 1] : 0, b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+      s += A.charAt(b0 >> 2) + A.charAt(((b0 & 3) << 4) | (b1 >> 4));
+      if (i + 1 < bytes.length) s += A.charAt(((b1 & 15) << 2) | (b2 >> 6));
+      if (i + 2 < bytes.length) s += A.charAt(b2 & 63);
+    }
+    return s;
+  }
+
+  isDubTrack(a) { return /eng/i.test(a.lang) || /english|dub/i.test(a.name); }
+
+  // A master playlist's audio renditions and its video variant (the tallest), or null when it
+  // is a flat media playlist.
+  parseMaster(master) {
+    if (master.indexOf("#EXT-X-STREAM-INF") < 0) return null;
+    var lines = master.split("\n"), audios = [], videoUri = null, inf = "", bestH = -1, bestBw = -1;
+    for (var i = 0; i < lines.length; i++) {
+      var l = lines[i].trim();
+      if (l.indexOf("#EXT-X-MEDIA:") === 0 && l.indexOf("TYPE=AUDIO") >= 0) {
+        var uri = (l.match(/URI="([^"]+)"/) || [])[1];
+        if (uri) audios.push({ uri: uri, lang: (l.match(/LANGUAGE="([^"]+)"/) || [])[1] || "", name: (l.match(/NAME="([^"]+)"/) || [])[1] || "" });
+      } else if (l.indexOf("#EXT-X-STREAM-INF") === 0) {
+        var next = (lines[i + 1] || "").trim();
+        if (next && next.charAt(0) !== "#") {
+          var h = parseInt((l.match(/RESOLUTION=\d+x(\d+)/) || [])[1] || "0", 10);
+          var bw = parseInt((l.match(/BANDWIDTH=(\d+)/) || [])[1] || "0", 10);
+          if (!videoUri || h > bestH || (h === bestH && bw > bestBw)) { videoUri = next; inf = l; bestH = h; bestBw = bw; }
+        }
+      }
+    }
+    return { audios: audios, videoUri: videoUri, res: bestH > 0 ? bestH + "p" : "" };
+  }
+
+  // A decrypted media playlist as the compact description the helper expands again (format in
+  // proxy/reanime-hls.js), or null when it is not the plain shape that can carry: segments named
+  // <prefix>seg-<n><same text>.<ext> in order, at most one AES-128 key, no byte ranges,
+  // discontinuities or init segment.
+  describeTrack(text, base) {
+    if (/#EXT-X-(MAP|BYTERANGE|DISCONTINUITY)/.test(text)) return null;
+    var keys = text.match(/#EXT-X-KEY:[^\n]*/g) || [];
+    if (keys.length > 1) return null;
+    var k = "", iv = "";
+    if (keys.length === 1 && !/METHOD=NONE/.test(keys[0])) {
+      var uri = /URI="([^"]+)"/.exec(keys[0]);
+      if (!/METHOD=AES-128/.test(keys[0]) || !uri) return null;
+      k = this.resolveUrl(uri[1], base);
+      var im = /IV=0x([0-9a-fA-F]+)/.exec(keys[0]);
+      iv = im ? im[1] : "";
+    }
+    var letters = {};
+    Object.keys(OA_EXT_BY_LETTER).forEach(function (l) { letters[OA_EXT_BY_LETTER[l]] = l; });
+    var prefix = null, mid = null, e = "", runs = [], last = null, dur = 0, n = 0;
+    var lines = text.split("\n");
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (line.indexOf("#EXTINF:") === 0) { dur = parseFloat(line.slice(8)) || 0; continue; }
+      if (!line || line.charAt(0) === "#") continue;
+      var m = /^(.*\/seg-)(\d+)([^\/]*?)\.([A-Za-z0-9]+)$/.exec(this.resolveUrl(line, base));
+      if (!m || !letters[m[4]] || parseInt(m[2], 10) !== n || !(dur > 0)) return null;
+      if (prefix === null) { prefix = m[1]; mid = m[3]; }
+      else if (m[1] !== prefix || m[3] !== mid) return null;
+      e += letters[m[4]];
+      var us = Math.round(dur * 1e6);
+      if (last && last.us === us) { last.n++; } else { last = { us: us, n: 1 }; runs.push(last); }
+      dur = 0;
+      n++;
+    }
+    if (n === 0 || !/^https:\/\//.test(prefix)) return null;
+    var out = { k: k, p: prefix, m: mid, e: e, d: runs.map(function (r) { return r.us.toString(36) + (r.n > 1 ? "*" + r.n : ""); }).join(",") };
+    if (iv) out.i = iv;
+    return JSON.stringify(out).length > 7000 ? null : out;
+  }
+
+  // Whether the CDN answers the first segment (one byte of it) with just the Referer the
+  // player will send.
+  async cdnServes(track, headers) {
+    try {
+      var h = {};
+      for (var k in headers) h[k] = headers[k];
+      h["Range"] = "bytes=0-0";
+      var res = await this.client.get(track.p + "0" + track.m + "." + OA_EXT_BY_LETTER[track.e.charAt(0)], h);
+      return res.statusCode === 200 || res.statusCode === 206;
+    } catch (e) { return false; }
+  }
+
+  // Picker entries that play from the CDN through the helper: the video's playlist and each
+  // audio track's, every one an address on the helper that carries the description of the
+  // decrypted playlist; the audio tracks go in `audios`, the one the entry is for first (the
+  // app starts in the first). Throws when anything does not look right, so the caller falls back
+  // to the direct file.
+  async cdnEntries(host, data, kinds, subs) {
+    var headers = { "Referer": "https://flixcloud.cc/" };
+    var self = this;
+    var master = this.playlistText((await this.client.get(data.master, headers)).body, data.pk);
+    var masterBase = data.master.slice(0, data.master.lastIndexOf("/") + 1);
+    var parsed = this.parseMaster(master);
+    if (!parsed || !parsed.videoUri) throw new Error("master not in the expected shape");
+    var uris = [parsed.videoUri].concat(parsed.audios.map(function (a) { return a.uri; }));
+    var tracks = await Promise.all(uris.map(async function (uri, i) {
+      try {
+        var u = self.resolveUrl(uri, masterBase);
+        var res = await self.client.get(u, headers);
+        if (res.statusCode !== 200) throw new Error("playlist HTTP " + res.statusCode);
+        var track = self.describeTrack(self.playlistText(res.body, data.pk), u.slice(0, u.lastIndexOf("/") + 1));
+        if (!track) throw new Error("playlist not describable");
+        return track;
+      } catch (e) {
+        if (i === 0) throw e;
+        return null;
+      }
+    }));
+    if (!(await this.cdnServes(tracks[0], headers))) throw new Error("the CDN does not serve the segments");
+    function addr(tr) { return host + "/reanime/media.m3u8?d=" + self.b64url(JSON.stringify(tr)); }
+    var audios = [];
+    for (var a = 0; a < parsed.audios.length; a++) {
+      if (tracks[a + 1]) audios.push({ file: addr(tracks[a + 1]), label: parsed.audios[a].name || parsed.audios[a].lang || "Audio", dub: this.isDubTrack(parsed.audios[a]) });
+    }
+    var label = "Zen" + (parsed.res ? " " + parsed.res : "");
+    var u0 = addr(tracks[0]);
+    return kinds.map(function (kind) {
+      var wantDub = kind === "Dub";
+      var ordered = audios.filter(function (x) { return x.dub === wantDub; }).concat(audios.filter(function (x) { return x.dub !== wantDub; }));
+      // A fragment tells the two entries apart (the app drops a repeated url/originalUrl pair)
+      // and is never sent to the server.
+      var tag = "#" + kind.toLowerCase();
+      return {
+        url: u0 + tag,
+        originalUrl: u0 + tag,
+        quality: label + " · " + kind,
+        headers: headers,
+        subtitles: subs,
+        audios: ordered.map(function (x) { return { file: x.file, label: x.label }; }),
+      };
+    });
+  }
+
   async getVideoList(url) {
     var parts = String(url).split("|");
     var anilistId = parts[0];
@@ -1332,6 +1501,17 @@ class DefaultExtension extends MProvider {
       // Throw rather than return []: the player then shows the reason with a Retry button
       // instead of a bare "video list is empty".
       throw new Error("1Anime has no playable stream for this episode (" + shared.errors.join("; ") + ")");
+    }
+
+    // Fastest route: stream from the CDN through the playlist helper. Any failure on it falls
+    // through to the direct file below.
+    var host = await this.playlistHost();
+    if (host) {
+      try {
+        var fastSubs = await this.defaultSubtitles(shared.data.subtitles || [], kinds[0], { "Referer": "https://flixcloud.cc/" });
+        var fast = await this.cdnEntries(host, shared.data, kinds, fastSubs);
+        if (fast.length) return fast;
+      } catch (e0) { /* fall through to the file */ }
     }
 
     // Hand the player a file that is ready, never one still being built (see isBuilding). The
@@ -1475,11 +1655,21 @@ class DefaultExtension extends MProvider {
         },
       },
       {
-        key: "oneanime_pref_dub_audio",
+        key: "oneanime_pref_cdn_stream",
         checkBoxPreference: {
-          title: "English audio on Dub",
-          summary: "The Dub entry plays the site's separate English audio with the picture, so choosing Dub starts in English. Turn this off if Dub will not play or buffers: Dub then opens the same file as Sub, with both audio tracks in the player's audio menu.",
+          title: "Stream from the CDN",
+          summary: "Starts playing in about a second, through a small playlist helper (below). If it is off or unreachable, the direct file is used instead, which the host has to build first (30-50 s the first time). Turn off to download episodes: only the direct file can be downloaded.",
           value: true,
+        },
+      },
+      {
+        key: "oneanime_pref_playlist_host",
+        editTextPreference: {
+          title: "Playlist helper address",
+          summary: "The https address of the Cloudflare Worker that prints the playlists.",
+          value: OA_DEFAULT_PLAYLIST_HOST,
+          dialogTitle: "Playlist helper address",
+          dialogMessage: "1Anime hides its playlists, so the player is given a plain copy made by a small helper. The helper never fetches the video; the player reads it from 1Anime's own servers.",
         },
       },
       {
