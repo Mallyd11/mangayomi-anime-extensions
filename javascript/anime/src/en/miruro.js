@@ -12,7 +12,7 @@ const mangayomiSources = [
     "hasCloudflare": false,
     "sourceCodeUrl": "https://raw.githubusercontent.com/Mallyd11/mangayomi-anime-extensions/refs/heads/main/javascript/anime/src/en/miruro.js",
     "apiUrl": "",
-    "version": "6.3.9",
+    "version": "6.3.10",
     "isManga": false,
     "itemType": 1,
     "isFullData": false,
@@ -494,7 +494,12 @@ class DefaultExtension extends MProvider {
     var streams = [];
     var self = this;
     var seenLabels = {};
-    var wantChap = this.pref("miruro_chapters") === true;
+    // On unless switched off. The key is "miruro_intro_outro", not the v6.3.9 key
+    // "miruro_chapters": the app stores a checkbox's default the first time it sees it,
+    // so anyone who opened the settings on v6.3.9 has "off" saved under the old name.
+    // A key the app does not know yet throws, which also means "on".
+    var wantChap = true;
+    try { wantChap = this.pref("miruro_intro_outro") !== false; } catch (e) {}
 
     // A provider can return several mirrors at the same resolution; number the
     // repeats so the picker never shows two identical entries.
@@ -1279,11 +1284,11 @@ class DefaultExtension extends MProvider {
         },
       },
       {
-        key: "miruro_chapters",
+        key: "miruro_intro_outro",
         checkBoxPreference: {
           title: "Intro/Outro chapters in the scrubber",
-          summary: "Marks the intro and outro on the seek bar when the site reports them. Plays each episode as a few joined parts, so it is experimental: if playback misbehaves, turn it off. Episodes can't be downloaded while it is on.",
-          value: false,
+          summary: "Marks the intro and outro on the seek bar when the site reports them. Plays each episode as a few joined parts: if playback misbehaves, turn it off. Episodes can't be downloaded while it is on.",
+          value: true,
         },
       },
       {
