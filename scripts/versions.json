@@ -1,5 +1,11 @@
 {
     "manga": {
+        "MangaFire": {
+            "name": "MangaFire",
+            "version": "0.3.0",
+            "langs": "en",
+            "lastUpd": 1798038552.97322
+        },
         "Mangapill": {
             "name": "Mangapill",
             "version": "1.0.7",
