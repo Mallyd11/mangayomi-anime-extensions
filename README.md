@@ -10,7 +10,7 @@ This repository contains the available javascript extension catalogues for the M
 
 | Name | Version | Language | Last Updated |
 |------|---------|----------|---------------|
-| MangaFire | 0.3.0 | en | 2026/12/23 |
+| MangaFire | 0.4.0 | en | 2026/12/23 |
 | Mangapill | 1.0.7 | en | 2026/12/19 |
 | WeLoMa | 1.0.2 | ja | 2026/11/01 |
 | Weeb Central | 0.1.3 | en | 2026/11/01 |

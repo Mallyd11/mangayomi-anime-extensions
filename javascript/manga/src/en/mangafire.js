@@ -11,7 +11,7 @@ const mangayomiSources = [
     "isManga": true,
     "itemType": 0,
     "hasCloudflare": false,
-    "version": "0.3.0",
+    "version": "0.4.0",
     "dateFormat": "",
     "dateFormatLocale": "",
     "pkgPath": "manga/src/en/mangafire.js",
@@ -65,6 +65,21 @@ const PAGE_SCRIPT = `
 
     if (job.kind === 'title') {
       var detail = (await get('/titles/' + job.id)).data;
+      if (job.volumes) {
+        var volumes = [];
+        for (var vp = 1; vp <= 20; vp++) {
+          var list = await get('/titles/' + job.id + '/volumes',
+            { language: 'en', order: 'desc', page: vp, limit: 200 });
+          list.data.forEach(function (v) {
+            volumes.push({ id: v.id, number: v.number, name: v.name, count: v.chapter_count });
+          });
+          if (!list.meta || !list.meta.has_more) break;
+        }
+        if (volumes.length) {
+          done({ data: { detail: detail, volumes: volumes } });
+          return;
+        }
+      }
       var chapters = [];
       for (var page = 1; page <= 60; page++) {
         var res = await get('/titles/' + job.id + '/chapters',
@@ -220,10 +235,18 @@ class DefaultExtension extends MProvider {
     const path = url.replace(this.source.baseUrl, "");
     const slug = path.split("/title/")[1] || path.split("/").pop();
     const hid = slug.split("-")[0];
-    const { detail, chapters: all } = await this.runInSite({
-      kind: "title",
-      id: hid,
-    });
+    let readByVolume = false;
+    try {
+      readByVolume =
+        new SharedPreferences().get("mangafire_pref_reading_type") ===
+        "volumes";
+    } catch (e) {}
+    // Titles with no English volumes come back with their chapters instead.
+    const {
+      detail,
+      volumes,
+      chapters: all = [],
+    } = await this.runInSite({ kind: "title", id: hid, volumes: readByVolume });
 
     let items = all;
     if (!this.getBooleanPreference("mangafire_pref_show_unofficial")) {
@@ -250,6 +273,16 @@ class DefaultExtension extends MProvider {
       };
     });
 
+    for (const v of volumes || []) {
+      let name = `Volume ${v.number}`;
+      if (v.name) name = `${name}: ${v.name}`;
+      chapters.push({
+        name,
+        url: `${detail.url}/volume/${v.id}`,
+        scanlator: v.count ? `${v.count} chapters` : "",
+      });
+    }
+
     const titles = (list) => (list || []).map((x) => x.title || x.name);
     return {
       name: detail.title,
@@ -267,9 +300,10 @@ class DefaultExtension extends MProvider {
 
   async getPageList(url) {
     const id = url.split("/").pop();
+    const kind = url.includes("/volume/") ? "volumes" : "chapters";
     const res = await this.runInSite({
       kind: "get",
-      path: `/chapters/${id}`,
+      path: `/${kind}/${id}`,
       params: {},
     });
     const pages = res.data.pages.items || res.data.pages;
@@ -421,6 +455,16 @@ class DefaultExtension extends MProvider {
 
   getSourcePreferences() {
     return [
+      {
+        key: "mangafire_pref_reading_type",
+        listPreference: {
+          title: "Read by",
+          summary: "Refresh a title after changing this",
+          valueIndex: 0,
+          entries: ["Chapters", "Volumes"],
+          entryValues: ["chapters", "volumes"],
+        },
+      },
       {
         key: "mangafire_pref_mature",
         switchPreferenceCompat: {
